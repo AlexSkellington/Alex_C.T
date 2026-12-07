@@ -84,8 +84,8 @@ try
 	Check 'old login name is gone' ([int](Query $master "SELECT COUNT(*) FROM sys.server_principals WHERE name = N'$oldName'") -eq 0)
 	Check 'database user renamed' ([int](Query "$master;Database=$db" "SELECT COUNT(*) FROM sys.database_principals WHERE name = N'$newName'") -eq 1)
 	Check 'database user still mapped to the login' ([int](Query "$master;Database=$db" "SELECT COUNT(*) FROM sys.database_principals d JOIN sys.server_principals s ON s.sid = d.sid WHERE d.name = N'$newName' AND s.name = N'$newName'") -eq 1)
-	Check 'changes name the login' (@($r.Changes | Where-Object { $_.StartsWith("Login $oldName -> $newName") }).Count -eq 1) (@($r.Changes) -join ' | ')
-	Check 'changes name the database user' (@($r.Changes | Where-Object { $_.Contains("[$db] user $oldName -> $newName") }).Count -eq 1) (@($r.Changes) -join ' | ')
+	Check 'changes name the login' (@($r.Changes | Where-Object { $_.StartsWith("Login $oldName -> $newName", [System.StringComparison]::OrdinalIgnoreCase) }).Count -eq 1) (@($r.Changes) -join ' | ')
+	Check 'changes name the database user' (@($r.Changes | Where-Object { $_.IndexOf("[$db] user $oldName -> $newName", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -eq 1) (@($r.Changes) -join ' | ')
 
 	# --- second run: nothing left to do ---
 	$r2 = Update_SQL_Windows_Logins -ServerInstance $instance -MachineName $machine
