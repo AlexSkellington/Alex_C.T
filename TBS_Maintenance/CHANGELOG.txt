@@ -5,6 +5,16 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v2.8.1  -  2026-12-07
+#  Ping works again
+# ===================================================================================================
+#
+#  [FIX]  Ping (lanes, scales, nodes, backoffices) reported nothing / hung when started from the
+#         window: the replies were queued to the window's own thread while that thread was waiting
+#         for them. The pings now complete on their own threads and the window's context is restored
+#         afterwards. New CI test pings with a window context installed.
+
+# ===================================================================================================
 #  v2.8.0  -  2026-11-02
 #  Backups: copy every backup to more than one place
 # ===================================================================================================

@@ -144,11 +144,39 @@ function Invoke_Machine_Name_Sync
 		$sqlSyncError = $_.Exception.Message
 	}
 	
+	# Windows logins / database users still named after the old machine (POS001\Administrator ->
+	# POS005\Administrator). Windows reports the new name only after the reboot, so after a rename
+	# this finds nothing yet; the same-name sync after restarting does it.
+	$loginResult = $null
+	$loginSyncSuccess = $true
+	$loginSyncError = $null
+	try
+	{
+		$loginServer = $null
+		if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RuntimeDBSERVER') -and $sqlUpdateResult.RuntimeDBSERVER) { $loginServer = [string]$sqlUpdateResult.RuntimeDBSERVER }
+		elseif ($runtimeDbServer) { $loginServer = [string]$runtimeDbServer }
+		$loginResult = Update_SQL_Windows_Logins -ServerInstance $loginServer
+		if (-not $loginResult.Success)
+		{
+			$loginSyncSuccess = $false
+			$loginSyncError = (@($loginResult.Errors) -join " ")
+		}
+	}
+	catch
+	{
+		$loginSyncSuccess = $false
+		$loginSyncError = $_.Exception.Message
+	}
+	
 	if ($OperationStatus -and $OperationStatus.ContainsKey("SQLDatabaseUpdate"))
 	{
-		if ($sqlSyncSuccess)
+		if ($sqlSyncSuccess -and $loginSyncSuccess)
 		{
 			$detailParts = @("Protected SQL sync completed.")
+			if ($loginResult -and @($loginResult.Changes).Count -gt 0)
+			{
+				$detailParts += "SQL logins: $(@($loginResult.Changes) -join '; ')."
+			}
 			if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RunTabUpdated'))
 			{
 				$detailParts += "RUN updated: $($sqlUpdateResult.RunTabUpdated)."
@@ -191,6 +219,7 @@ function Invoke_Machine_Name_Sync
 				$detailParts += "Runtime SQL target: $runtimeDbServer."
 			}
 			
+			if ($loginSyncError) { $detailParts += "SQL logins: $loginSyncError" }
 			$OperationStatus["SQLDatabaseUpdate"].Status = "Failed"
 			$OperationStatus["SQLDatabaseUpdate"].Message = "Failed to update SQL tables after machine sync."
 			$OperationStatus["SQLDatabaseUpdate"].Details = ($detailParts -join " ")
@@ -198,7 +227,7 @@ function Invoke_Machine_Name_Sync
 	}
 	
 	return [PSCustomObject]@{
-		Success             = ($iniSyncSuccess -and $startupIniSuccess -and $sqlSyncSuccess)
+		Success             = ($iniSyncSuccess -and $startupIniSuccess -and $sqlSyncSuccess -and $loginSyncSuccess)
 		MachineContext      = $MachineContext
 		IniSyncSuccess      = $iniSyncSuccess
 		StartupIniSuccess   = $startupIniSuccess
@@ -209,6 +238,9 @@ function Invoke_Machine_Name_Sync
 		SqlSyncError        = $sqlSyncError
 		StartupIniDetails   = $startupIniResult.Details
 		SqlResult           = $sqlUpdateResult
+		LoginSyncSuccess    = $loginSyncSuccess
+		LoginSyncError      = $loginSyncError
+		LoginResult         = $loginResult
 		ConfiguredDbServer  = $configuredDbServer
 		RuntimeDbServer     = $runtimeDbServer
 	}

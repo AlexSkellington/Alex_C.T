@@ -42,13 +42,14 @@ Database connection and the SQL updates (store number, machine name, truncation)
 
 | Function | What it does | Called from |
 |---|---|---|
-| `Ensure_Database_Connection_Context` | Lazily refreshes DBSERVER / DBNAME / ConnectionString from Startup.ini so SQL-specific work can initialize only when needed instead of front-loading that work during GUI startup. | Execute_SQL_Commands, Update_SQL_Tables_For_Machine_Name_Change, Invoke_Machine_Name_Sync |
+| `Ensure_Database_Connection_Context` | Lazily refreshes DBSERVER / DBNAME / ConnectionString from Startup.ini so SQL-specific work can initialize only when needed instead of front-loading that work during GUI startup. | Execute_SQL_Commands, Update_SQL_Tables_For_Machine_Name_Change, Update_SQL_Windows_Logins, Invoke_Machine_Name_Sync |
 | `Execute_SQL_Commands` | Executes a given SQL command using the provided connection string. | RPT_Blank, Update_SQL_Tables_For_Machine_Name_Change, Update_SQL_Tables_For_Store_Number_Change |
 | `Get_Database_Connection_String` | Reads DBSERVER / DBNAME from Startup.ini, finds the SQL instance that answers (configured server first, then local aliases and local instances), and stores the configured and ru... | Ensure_Database_Connection_Context, Update_SQL_Tables_For_Machine_Name_Change |
 | `RPT_Blank` | Truncates the specified list of tables in the SQL database. | GUI/05_Button_Truncate_Tables |
-| `Update_SQL_Database` | Runs the newer protected SQL machine/store sync routine used by rename flows so the standalone "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update path. | GUI/07_Button_Update_SQL_Database |
+| `Update_SQL_Database` | Runs the newer protected SQL machine/store sync routine used by rename flows so the standalone "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update pat... | GUI/07_Button_Update_SQL_Database |
 | `Update_SQL_Tables_For_Machine_Name_Change` | Updates TER_TAB, STO_TAB, LNK_TAB, RUN_TAB, and STD_TAB after machine name change / store change. | Update_SQL_Database, Invoke_Machine_Name_Sync |
 | `Update_SQL_Tables_For_Store_Number_Change` | Updates STD_TAB in the SQL database after store number change. | GUI/04_Button_Update_Store_Number |
+| `Update_SQL_Windows_Logins` | Brings SQL Server's Windows logins, database users and server name in line with this machine's name after a rename (login POS001\Administrator -> POS005\Administrator). | Update_SQL_Database, Invoke_Machine_Name_Sync |
 
 ## System
 

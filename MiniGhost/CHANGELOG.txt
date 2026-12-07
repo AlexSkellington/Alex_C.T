@@ -5,6 +5,23 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v1.4.3  -  2026-12-07
+#  SQL Windows logins follow the machine name
+# ===================================================================================================
+#
+#  [FIX]  After a machine rename, SQL Windows logins kept the old machine name (POS001\Administrator
+#         on a machine now called POS005). Change Machine Name (and the same-name sync) and Update
+#         SQL Database now rename every login whose Windows account is now <this machine>\<user> to
+#         that name, rename its database users in every database, and reset @@SERVERNAME (takes
+#         effect when SQL Server restarts). Accounts are matched by SID, so nothing is guessed;
+#         domain and built-in accounts are left alone. A login whose account is gone (new machine
+#         SID) but whose user exists here gets a login for the local account with the same server
+#         roles, and its database users are moved to it.
+#  [CHG]  Windows reports the new name only after the reboot, so the rename message now says to run
+#         Change Machine Name again with the same name after restarting; that run renames the logins
+#         and lists what it changed.
+
+# ===================================================================================================
 #  v1.4.2  -  2026-10-30
 #  Antivirus: no in-memory run, no self-copy, no hidden window
 # ===================================================================================================

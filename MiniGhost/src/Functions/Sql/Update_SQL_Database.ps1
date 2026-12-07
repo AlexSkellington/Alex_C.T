@@ -3,7 +3,8 @@
 # ---------------------------------------------------------------------------------------------------
 # Description:
 #   Runs the newer protected SQL machine/store sync routine used by rename flows so the standalone
-#   "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update path.
+#   "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update path, then renames
+#   SQL Windows logins still named after an old machine name (Update_SQL_Windows_Logins).
 #
 # Parameters:
 #   - CurrentMachineName : Current hostname to use if NewMachineName is empty
@@ -69,6 +70,19 @@ function Update_SQL_Database
 															 -machineNumber $machineNumber `
 															 -OldMachineName $CurrentMachineName
 		
+		# Windows logins / database users still named after an old machine name
+		$loginResult = $null
+		try
+		{
+			$loginServer = $null
+			if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RuntimeDBSERVER') -and $sqlUpdateResult.RuntimeDBSERVER) { $loginServer = [string]$sqlUpdateResult.RuntimeDBSERVER }
+			$loginResult = Update_SQL_Windows_Logins -ServerInstance $loginServer
+		}
+		catch { $loginResult = [pscustomobject]@{ Success = $false; Changes = @(); Notes = @(); Errors = @($_.Exception.Message) } }
+		$loginText = ""
+		if (@($loginResult.Changes).Count -gt 0) { $loginText += "`r`n`r`nSQL logins updated:`r`n" + (@($loginResult.Changes) -join "`r`n") }
+		if (@($loginResult.Errors).Count -gt 0) { $loginText += "`r`n`r`nSQL login errors:`r`n" + (@($loginResult.Errors) -join "`r`n") }
+		
 		if ($sqlUpdateResult -and $sqlUpdateResult.Success)
 		{
 			$details = "Protected SQL sync completed."
@@ -83,12 +97,14 @@ function Update_SQL_Database
 			
 			$OperationStatus["SQLDatabaseUpdate"].Status = "Successful"
 			$OperationStatus["SQLDatabaseUpdate"].Message = "SQL database updated successfully."
+			if (@($loginResult.Changes).Count -gt 0) { $details += " SQL logins: $(@($loginResult.Changes) -join '; ')." }
+			if (@($loginResult.Errors).Count -gt 0) { $details += " SQL login errors: $(@($loginResult.Errors) -join ' ')" }
 			$OperationStatus["SQLDatabaseUpdate"].Details = $details
-			[System.Windows.Forms.MessageBox]::Show(
-				"SQL database updated successfully.",
+			[void][System.Windows.Forms.MessageBox]::Show(
+				("SQL database updated successfully." + $loginText),
 				"Success",
 				[System.Windows.Forms.MessageBoxButtons]::OK,
-				[System.Windows.Forms.MessageBoxIcon]::Information
+				$(if (@($loginResult.Errors).Count -gt 0) { [System.Windows.Forms.MessageBoxIcon]::Warning } else { [System.Windows.Forms.MessageBoxIcon]::Information })
 			)
 		}
 		else
