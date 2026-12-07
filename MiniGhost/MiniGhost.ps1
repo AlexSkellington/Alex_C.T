@@ -4755,9 +4755,11 @@ WHERE F1057 = '901';
 #     login that still has the old name follows. Domain and built-in accounts are left alone.
 #   - Windows reports the new machine name only after the reboot that completes a rename, so
 #     this does its work on the run after restarting; before that there is nothing to rename.
-#   - A login whose account no longer exists (machine SID changed, e.g. sysprep) but whose user
-#     name exists on this machine gets a new login for the local account with the same server
-#     roles and default database, and its database users are moved to it. The old login is kept.
+#   - A login whose account no longer exists (machine SID changed, e.g. sysprep), whose prefix is
+#     an old name of this kind of machine (POS001 on POS005 - letters equal, number differs) and
+#     whose user exists here gets a login for the local account with the same server roles and
+#     default database, and its database users are moved to it. The old login is kept. Other
+#     unresolvable logins (deleted users, unreachable domain) are only reported.
 #   - @@SERVERNAME (stored server name) is reset with sp_dropserver / sp_addserver when it does
 #     not match the machine; that takes effect when SQL Server restarts.
 #   - Identifiers are quoted server-side with QUOTENAME from parameters.
@@ -4811,6 +4813,12 @@ function Update_SQL_Windows_Logins
 	$skipPrefixes = @('NT AUTHORITY', 'NT SERVICE', 'BUILTIN', 'NT VIRTUAL MACHINE', 'WINDOW MANAGER', 'FONT DRIVER HOST', 'IIS APPPOOL')
 	$sidKey = { param ([byte[]]$Sid) [System.BitConverter]::ToString($Sid) }
 	$same = { param ($a, $b) [string]::Equals([string]$a, [string]$b, [System.StringComparison]::OrdinalIgnoreCase) }
+	$letters = {
+		param ($n)
+		$m = [regex]::Match([string]$n, '^([A-Za-z]+)\d+$')
+		if ($m.Success) { $m.Groups[1].Value.ToUpper() }
+	}
+	$myLetters = & $letters $machine
 
 	try
 	{
@@ -4849,14 +4857,17 @@ function Update_SQL_Windows_Logins
 				continue
 			}
 
-			# The account behind the login no longer exists. Same user name on this machine?
-			if ($prefix.ToUpper() -eq $machine)
+			# The account behind the login no longer exists. Only an old name of this kind of machine
+			# (POS001 for POS005) qualifies: a domain account also fails to resolve while the domain
+			# controller is unreachable, and its roles must not be handed to a local account.
+			if ($prefix.ToUpper() -eq $machine -or -not $myLetters -or (& $letters $prefix) -ne $myLetters)
 			{
 				$notes.Add("Login $($l.Name): its Windows account no longer exists (left as is).")
 				continue
 			}
 			$candidate = "$machine\$user"
-			try { $null = (New-Object System.Security.Principal.NTAccount($candidate)).Translate([System.Security.Principal.SecurityIdentifier]) }
+			$candidateSid = $null
+			try { $candidateSid = (New-Object System.Security.Principal.NTAccount($candidate)).Translate([System.Security.Principal.SecurityIdentifier]) }
 			catch
 			{
 				$notes.Add("Login $($l.Name): no account $candidate on this machine (left as is).")
@@ -4876,10 +4887,12 @@ function Update_SQL_Windows_Logins
 				finally { $rd.Close() }
 				foreach ($role in $roles)
 				{
-					$null = (& $exec "EXEC sp_addsrvrolemember @loginame = @new, @rolename = @role;" @{ '@new' = $candidate; '@role' = $role }).ExecuteNonQuery()
-					$changes.Add("  $candidate added to server role $role")
+					$added = (& $exec "IF IS_SRVROLEMEMBER(@role, @new) = 1 SELECT 0 ELSE BEGIN EXEC sp_addsrvrolemember @loginame = @new, @rolename = @role; SELECT 1 END" @{ '@new' = $candidate; '@role' = $role }).ExecuteScalar()
+					if ([string]$added -eq '1') { $changes.Add("  $candidate added to server role $role") }
 				}
-				$moved[(& $sidKey $l.Sid)] = @{ Old = $l.Name; New = $candidate }
+				$candidateSidBytes = New-Object byte[] ($candidateSid.BinaryLength)
+				$candidateSid.GetBinaryForm($candidateSidBytes, 0)
+				$moved[(& $sidKey $l.Sid)] = @{ Old = $l.Name; New = $candidate; NewSidKey = (& $sidKey $candidateSidBytes) }
 			}
 			catch { $errors.Add("Login $candidate (for $($l.Name)) failed: $($_.Exception.Message)") }
 		}
@@ -4900,6 +4913,8 @@ function Update_SQL_Windows_Logins
 					$rd = (& $exec "SELECT name, sid FROM sys.database_principals WHERE type IN ('U', 'G') AND sid IS NOT NULL").ExecuteReader()
 					try { while ($rd.Read()) { $users.Add([pscustomobject]@{ Name = [string]$rd[0]; Sid = [byte[]]$rd[1] }) } }
 					finally { $rd.Close() }
+					$userSids = @{ }
+					foreach ($u in $users) { $userSids[(& $sidKey $u.Sid)] = $u.Name }
 					foreach ($u in $users)
 					{
 						$k = & $sidKey $u.Sid
@@ -4907,6 +4922,10 @@ function Update_SQL_Windows_Logins
 						{
 							$null = (& $exec "DECLARE @s nvarchar(max) = N'ALTER USER ' + QUOTENAME(@old) + N' WITH NAME = ' + QUOTENAME(@new); EXEC (@s);" @{ '@old' = $u.Name; '@new' = $renamed[$k].New }).ExecuteNonQuery()
 							$changes.Add("[$db] user $($u.Name) -> $($renamed[$k].New)")
+						}
+						elseif ($moved.ContainsKey($k) -and $userSids.ContainsKey($moved[$k].NewSidKey))
+						{
+							$notes.Add("[$db] user $($u.Name) left as is: $($moved[$k].New) already has user $($userSids[$moved[$k].NewSidKey]) there.")
 						}
 						elseif ($moved.ContainsKey($k))
 						{
