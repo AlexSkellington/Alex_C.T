@@ -109,9 +109,10 @@ function Update_SQL_Windows_Logins
 
 			if ($current)
 			{
-				if (& $same $current $l.Name) { continue }
+				if (& $same $current $l.Name) { continue }	# same name (case-only differences are left alone)
 				$slash = $current.IndexOf('\')
 				if ($slash -lt 1 -or $current.Substring(0, $slash).ToUpper() -ne $machine) { continue } # not a local account of this machine
+				$current = $machine + $current.Substring($slash)	# POS005\..., even when Windows reports it in lower case
 				try
 				{
 					$null = (& $exec "DECLARE @s nvarchar(max) = N'ALTER LOGIN ' + QUOTENAME(@old) + N' WITH NAME = ' + QUOTENAME(@new); EXEC (@s);" @{ '@old' = $l.Name; '@new' = $current }).ExecuteNonQuery()
