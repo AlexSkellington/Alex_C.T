@@ -20,6 +20,11 @@
 #   - The previous Parallel.ForEach version ran a PowerShell scriptblock on thread-pool
 #     threads, which have no runspace: it always threw and fell back to a serial
 #     Test-Connection loop (8 dead hosts = 32 seconds).
+#   - Ping.SendPingAsync posts its completion to the caller's SynchronizationContext. On the
+#     GUI thread that is the window's message loop - which is blocked in WaitAll - so no reply
+#     could arrive before the timeout and every node read 'not reachable' when pinged from the
+#     window (v2.7.7 - v2.8.0; consoles and jobs have no such context, so tests passed). The
+#     pings are now started with no context and the caller's context is put back afterwards.
 # ===================================================================================================
 
 function Test-Hosts_Parallel
@@ -75,15 +80,22 @@ function Test-Hosts_Parallel
 				else { $out[$t] = 'ERROR' }
 			}
 
-			# 2) Ping every resolved address at once (one Ping object per probe)
+			# 2) Ping every resolved address at once (one Ping object per probe), with no
+			#    SynchronizationContext so the replies complete on the thread pool (see Notes)
 			$pings = @{ }
-			foreach ($t in $address.Keys)
+			$callerContext = [System.Threading.SynchronizationContext]::Current
+			try
 			{
-				$p = New-Object System.Net.NetworkInformation.Ping
-				try { $pings[$t] = @{ Ping = $p; Task = $p.SendPingAsync($address[$t], $TimeoutMs) } }
-				catch { $p.Dispose(); $out[$t] = 'ERROR' }
+				[System.Threading.SynchronizationContext]::SetSynchronizationContext($null)
+				foreach ($t in $address.Keys)
+				{
+					$p = New-Object System.Net.NetworkInformation.Ping
+					try { $pings[$t] = @{ Ping = $p; Task = $p.SendPingAsync($address[$t], $TimeoutMs) } }
+					catch { $p.Dispose(); $out[$t] = 'ERROR' }
+				}
+				& $waitTasks @($pings.Values | ForEach-Object { $_.Task }) ($TimeoutMs + 1000)
 			}
-			& $waitTasks @($pings.Values | ForEach-Object { $_.Task }) ($TimeoutMs + 1000)
+			finally { [System.Threading.SynchronizationContext]::SetSynchronizationContext($callerContext) }
 			foreach ($t in $pings.Keys)
 			{
 				$task = $pings[$t].Task

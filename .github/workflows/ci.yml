@@ -38,6 +38,12 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\TBS_Maintenance_SelfTest.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Ping test (window-thread context)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\Ping_Test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Backup "Also copy to" test
         shell: powershell
         run: |
@@ -66,6 +72,12 @@ jobs:
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File .\MiniGhost\tests\MiniGhost_SelfTest.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: SQL Windows login rename test (real function against SQL LocalDB)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\MiniGhost\tests\Sql_Login_Rename_Test.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   ui-screenshots:

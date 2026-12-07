@@ -17,8 +17,8 @@
 # ===================================================================================================
 
 # Script build version (cunsult with Alex_C.T before changing this)
-$VersionNumber = "1.4.2"
-$VersionDate = "2026-10-30"
+$VersionNumber = "1.4.3"
+$VersionDate = "2026-12-07"
 
 # Retrieve Major, Minor, Build, and Revision version numbers of PowerShell
 $major = $PSVersionTable.PSVersion.Major
@@ -3473,7 +3473,8 @@ function RPT_Blank
 # ---------------------------------------------------------------------------------------------------
 # Description:
 #   Runs the newer protected SQL machine/store sync routine used by rename flows so the standalone
-#   "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update path.
+#   "Update SQL Database" button follows the same safer TER/STO/LNK/RUN/STD update path, then renames
+#   SQL Windows logins still named after an old machine name (Update_SQL_Windows_Logins).
 #
 # Parameters:
 #   - CurrentMachineName : Current hostname to use if NewMachineName is empty
@@ -3539,6 +3540,19 @@ function Update_SQL_Database
 															 -machineNumber $machineNumber `
 															 -OldMachineName $CurrentMachineName
 		
+		# Windows logins / database users still named after an old machine name
+		$loginResult = $null
+		try
+		{
+			$loginServer = $null
+			if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RuntimeDBSERVER') -and $sqlUpdateResult.RuntimeDBSERVER) { $loginServer = [string]$sqlUpdateResult.RuntimeDBSERVER }
+			$loginResult = Update_SQL_Windows_Logins -ServerInstance $loginServer
+		}
+		catch { $loginResult = [pscustomobject]@{ Success = $false; Changes = @(); Notes = @(); Errors = @($_.Exception.Message) } }
+		$loginText = ""
+		if (@($loginResult.Changes).Count -gt 0) { $loginText += "`r`n`r`nSQL logins updated:`r`n" + (@($loginResult.Changes) -join "`r`n") }
+		if (@($loginResult.Errors).Count -gt 0) { $loginText += "`r`n`r`nSQL login errors:`r`n" + (@($loginResult.Errors) -join "`r`n") }
+		
 		if ($sqlUpdateResult -and $sqlUpdateResult.Success)
 		{
 			$details = "Protected SQL sync completed."
@@ -3553,12 +3567,14 @@ function Update_SQL_Database
 			
 			$OperationStatus["SQLDatabaseUpdate"].Status = "Successful"
 			$OperationStatus["SQLDatabaseUpdate"].Message = "SQL database updated successfully."
+			if (@($loginResult.Changes).Count -gt 0) { $details += " SQL logins: $(@($loginResult.Changes) -join '; ')." }
+			if (@($loginResult.Errors).Count -gt 0) { $details += " SQL login errors: $(@($loginResult.Errors) -join ' ')" }
 			$OperationStatus["SQLDatabaseUpdate"].Details = $details
-			[System.Windows.Forms.MessageBox]::Show(
-				"SQL database updated successfully.",
+			[void][System.Windows.Forms.MessageBox]::Show(
+				("SQL database updated successfully." + $loginText),
 				"Success",
 				[System.Windows.Forms.MessageBoxButtons]::OK,
-				[System.Windows.Forms.MessageBoxIcon]::Information
+				$(if (@($loginResult.Errors).Count -gt 0) { [System.Windows.Forms.MessageBoxIcon]::Warning } else { [System.Windows.Forms.MessageBoxIcon]::Information })
 			)
 		}
 		else
@@ -4718,6 +4734,221 @@ WHERE F1057 = '901';
 }
 
 # ===================================================================================================
+#                              FUNCTION: Update_SQL_Windows_Logins
+# ---------------------------------------------------------------------------------------------------
+# Description:
+#   Brings SQL Server's Windows logins, database users and server name in line with this
+#   machine's name after a rename (login POS001\Administrator -> POS005\Administrator).
+#   SQL Server keeps the name a Windows login had when it was created; renaming the computer
+#   does not change it.
+#
+# Parameters:
+#   - ServerInstance [string]: SQL instance (default: the one MiniGhost connects to)
+#   - MachineName    [string]: this computer's name (default: $env:COMPUTERNAME)
+#
+# Returns:
+#   [pscustomobject] Success, Changes (what was renamed), Notes, Errors (string arrays)
+#
+# Notes:
+#   - Matched by SID, not by guessing the old name: a login whose Windows account (SID) is now
+#     named <this machine>\<user> is renamed to that name, and every database user of that
+#     login that still has the old name follows. Domain and built-in accounts are left alone.
+#   - Windows reports the new machine name only after the reboot that completes a rename, so
+#     this does its work on the run after restarting; before that there is nothing to rename.
+#   - A login whose account no longer exists (machine SID changed, e.g. sysprep) but whose user
+#     name exists on this machine gets a new login for the local account with the same server
+#     roles and default database, and its database users are moved to it. The old login is kept.
+#   - @@SERVERNAME (stored server name) is reset with sp_dropserver / sp_addserver when it does
+#     not match the machine; that takes effect when SQL Server restarts.
+#   - Identifiers are quoted server-side with QUOTENAME from parameters.
+# ===================================================================================================
+
+function Update_SQL_Windows_Logins
+{
+	[CmdletBinding()]
+	param (
+		[string]$ServerInstance,
+		[string]$MachineName = $env:COMPUTERNAME
+	)
+
+	$changes = New-Object System.Collections.Generic.List[string]
+	$notes = New-Object System.Collections.Generic.List[string]
+	$errors = New-Object System.Collections.Generic.List[string]
+	$done = { [pscustomobject]@{ Success = ($errors.Count -eq 0); Changes = $changes.ToArray(); Notes = $notes.ToArray(); Errors = $errors.ToArray() } }
+
+	if ([string]::IsNullOrWhiteSpace($ServerInstance))
+	{
+		try { $null = Ensure_Database_Connection_Context }
+		catch { }
+		if ($script:FunctionResults) { $ServerInstance = [string]$script:FunctionResults['RuntimeDBSERVER'] }
+		if ([string]::IsNullOrWhiteSpace($ServerInstance) -and $script:FunctionResults) { $ServerInstance = [string]$script:FunctionResults['DBSERVER'] }
+	}
+	if ([string]::IsNullOrWhiteSpace($ServerInstance))
+	{
+		$errors.Add("SQL Server instance not known (Startup.ini DBSERVER).")
+		return (& $done)
+	}
+	$machine = ([string]$MachineName).Trim().ToUpper()
+
+	$cn = New-Object System.Data.SqlClient.SqlConnection ("Server=$ServerInstance;Database=master;Integrated Security=True;Connect Timeout=10;Application Name=MiniGhost")
+	try { $cn.Open() }
+	catch
+	{
+		$errors.Add("Cannot connect to $ServerInstance : $($_.Exception.Message)")
+		$cn.Dispose()
+		return (& $done)
+	}
+
+	$exec = {
+		param ([string]$Sql,
+			[hashtable]$Params)
+		$c = $cn.CreateCommand()
+		$c.CommandText = $Sql
+		$c.CommandTimeout = 60
+		if ($Params) { foreach ($k in $Params.Keys) { $null = $c.Parameters.AddWithValue($k, $Params[$k]) } }
+		return $c
+	}
+	$skipPrefixes = @('NT AUTHORITY', 'NT SERVICE', 'BUILTIN', 'NT VIRTUAL MACHINE', 'WINDOW MANAGER', 'FONT DRIVER HOST', 'IIS APPPOOL')
+	$sidKey = { param ([byte[]]$Sid) [System.BitConverter]::ToString($Sid) }
+	$same = { param ($a, $b) [string]::Equals([string]$a, [string]$b, [System.StringComparison]::OrdinalIgnoreCase) }
+
+	try
+	{
+		# ---- 1) Windows logins ------------------------------------------------------------------
+		$logins = New-Object System.Collections.Generic.List[object]
+		$rd = (& $exec "SELECT principal_id, name, sid, ISNULL(default_database_name, N'master') FROM sys.server_principals WHERE type IN ('U', 'G') AND CHARINDEX(N'\', name) > 0").ExecuteReader()
+		try { while ($rd.Read()) { $logins.Add([pscustomobject]@{ Id = [int]$rd[0]; Name = [string]$rd[1]; Sid = [byte[]]$rd[2]; DefaultDb = [string]$rd[3] }) } }
+		finally { $rd.Close() }
+		$loginNames = @{ }
+		foreach ($l in $logins) { $loginNames[$l.Name.ToUpper()] = $true }
+
+		$renamed = @{ }	# sid -> @{ Old; New }      login renamed in place (same SID)
+		$moved = @{ }	# old sid -> @{ Old; New }  users moved to a new login (old account gone)
+		foreach ($l in $logins)
+		{
+			$prefix = $l.Name.Substring(0, $l.Name.IndexOf('\'))
+			$user = $l.Name.Substring($l.Name.IndexOf('\') + 1)
+			if ($skipPrefixes -contains $prefix.ToUpper()) { continue }
+
+			$current = $null
+			try { $current = (New-Object System.Security.Principal.SecurityIdentifier($l.Sid, 0)).Translate([System.Security.Principal.NTAccount]).Value }
+			catch { $current = $null }
+
+			if ($current)
+			{
+				if (& $same $current $l.Name) { continue }
+				$slash = $current.IndexOf('\')
+				if ($slash -lt 1 -or $current.Substring(0, $slash).ToUpper() -ne $machine) { continue } # not a local account of this machine
+				try
+				{
+					$null = (& $exec "DECLARE @s nvarchar(max) = N'ALTER LOGIN ' + QUOTENAME(@old) + N' WITH NAME = ' + QUOTENAME(@new); EXEC (@s);" @{ '@old' = $l.Name; '@new' = $current }).ExecuteNonQuery()
+					$renamed[(& $sidKey $l.Sid)] = @{ Old = $l.Name; New = $current }
+					$changes.Add("Login $($l.Name) -> $current")
+				}
+				catch { $errors.Add("Login $($l.Name) -> $current failed: $($_.Exception.Message)") }
+				continue
+			}
+
+			# The account behind the login no longer exists. Same user name on this machine?
+			if ($prefix.ToUpper() -eq $machine)
+			{
+				$notes.Add("Login $($l.Name): its Windows account no longer exists (left as is).")
+				continue
+			}
+			$candidate = "$machine\$user"
+			try { $null = (New-Object System.Security.Principal.NTAccount($candidate)).Translate([System.Security.Principal.SecurityIdentifier]) }
+			catch
+			{
+				$notes.Add("Login $($l.Name): no account $candidate on this machine (left as is).")
+				continue
+			}
+			try
+			{
+				if (-not $loginNames.ContainsKey($candidate.ToUpper()))
+				{
+					$null = (& $exec "DECLARE @s nvarchar(max) = N'CREATE LOGIN ' + QUOTENAME(@new) + N' FROM WINDOWS WITH DEFAULT_DATABASE = ' + QUOTENAME(@db); EXEC (@s);" @{ '@new' = $candidate; '@db' = $l.DefaultDb }).ExecuteNonQuery()
+					$loginNames[$candidate.ToUpper()] = $true
+					$changes.Add("Login $candidate created (the account of $($l.Name) no longer exists)")
+				}
+				$roles = New-Object System.Collections.Generic.List[string]
+				$rd = (& $exec "SELECT r.name FROM sys.server_role_members m JOIN sys.server_principals r ON r.principal_id = m.role_principal_id WHERE m.member_principal_id = @id" @{ '@id' = $l.Id }).ExecuteReader()
+				try { while ($rd.Read()) { $roles.Add([string]$rd[0]) } }
+				finally { $rd.Close() }
+				foreach ($role in $roles)
+				{
+					$null = (& $exec "EXEC sp_addsrvrolemember @loginame = @new, @rolename = @role;" @{ '@new' = $candidate; '@role' = $role }).ExecuteNonQuery()
+					$changes.Add("  $candidate added to server role $role")
+				}
+				$moved[(& $sidKey $l.Sid)] = @{ Old = $l.Name; New = $candidate }
+			}
+			catch { $errors.Add("Login $candidate (for $($l.Name)) failed: $($_.Exception.Message)") }
+		}
+
+		# ---- 2) Database users of those logins --------------------------------------------------
+		if ($renamed.Count -gt 0 -or $moved.Count -gt 0)
+		{
+			$dbs = New-Object System.Collections.Generic.List[string]
+			$rd = (& $exec "SELECT name FROM sys.databases WHERE state = 0 AND is_read_only = 0 AND HAS_DBACCESS(name) = 1").ExecuteReader()
+			try { while ($rd.Read()) { $dbs.Add([string]$rd[0]) } }
+			finally { $rd.Close() }
+			foreach ($db in $dbs)
+			{
+				try
+				{
+					$cn.ChangeDatabase($db)
+					$users = New-Object System.Collections.Generic.List[object]
+					$rd = (& $exec "SELECT name, sid FROM sys.database_principals WHERE type IN ('U', 'G') AND sid IS NOT NULL").ExecuteReader()
+					try { while ($rd.Read()) { $users.Add([pscustomobject]@{ Name = [string]$rd[0]; Sid = [byte[]]$rd[1] }) } }
+					finally { $rd.Close() }
+					foreach ($u in $users)
+					{
+						$k = & $sidKey $u.Sid
+						if ($renamed.ContainsKey($k) -and (& $same $u.Name $renamed[$k].Old))
+						{
+							$null = (& $exec "DECLARE @s nvarchar(max) = N'ALTER USER ' + QUOTENAME(@old) + N' WITH NAME = ' + QUOTENAME(@new); EXEC (@s);" @{ '@old' = $u.Name; '@new' = $renamed[$k].New }).ExecuteNonQuery()
+							$changes.Add("[$db] user $($u.Name) -> $($renamed[$k].New)")
+						}
+						elseif ($moved.ContainsKey($k))
+						{
+							$newName = $u.Name
+							if (& $same $u.Name $moved[$k].Old) { $newName = $moved[$k].New }
+							$null = (& $exec "DECLARE @s nvarchar(max) = N'ALTER USER ' + QUOTENAME(@old) + N' WITH NAME = ' + QUOTENAME(@name) + N', LOGIN = ' + QUOTENAME(@login); EXEC (@s);" @{ '@old' = $u.Name; '@name' = $newName; '@login' = $moved[$k].New }).ExecuteNonQuery()
+							$changes.Add("[$db] user $($u.Name) -> $newName (login $($moved[$k].New))")
+						}
+					}
+				}
+				catch { $errors.Add("[$db] users: $($_.Exception.Message)") }
+			}
+			try { $cn.ChangeDatabase('master') }
+			catch { }
+		}
+
+		# ---- 3) @@SERVERNAME ---------------------------------------------------------------------
+		try
+		{
+			$stored = $null; $actual = $null; $sqlMachine = $null
+			$rd = (& $exec "SELECT @@SERVERNAME, CONVERT(nvarchar(256), SERVERPROPERTY('ServerName')), CONVERT(nvarchar(256), SERVERPROPERTY('MachineName'))").ExecuteReader()
+			try { if ($rd.Read()) { $stored = [string]$rd[0]; $actual = [string]$rd[1]; $sqlMachine = [string]$rd[2] } }
+			finally { $rd.Close() }
+			if ($stored -and $actual -and $sqlMachine.ToUpper() -eq $machine -and -not (& $same $stored $actual))
+			{
+				$null = (& $exec "EXEC sp_dropserver @server = @old; EXEC sp_addserver @server = @new, @local = 'local';" @{ '@old' = $stored; '@new' = $actual }).ExecuteNonQuery()
+				$changes.Add("SQL server name $stored -> $actual (takes effect when SQL Server restarts)")
+			}
+		}
+		catch { $errors.Add("SQL server name: $($_.Exception.Message)") }
+
+		if ($changes.Count -eq 0 -and $errors.Count -eq 0)
+		{
+			$notes.Add("SQL logins already match this machine's name. Right after a rename this stays so until the reboot - run the same-name sync again after restarting.")
+		}
+	}
+	finally { $cn.Dispose() }
+
+	return (& $done)
+}
+
+# ===================================================================================================
 #                          FUNCTION: Convert_Prefix_Length_To_Subnet_Mask
 # ---------------------------------------------------------------------------------------------------
 # Description:
@@ -5513,6 +5744,24 @@ function Invoke_Machine_Name_Change_Workflow
 				}
 			}
 			
+			if (-not $syncResult.LoginSyncSuccess)
+			{
+				$loginSectionParts = @()
+				if ($syncResult.LoginResult)
+				{
+					$loginSectionParts += @($syncResult.LoginResult.Errors)
+					$loginSectionParts += @($syncResult.LoginResult.Changes)
+				}
+				elseif ($syncResult.LoginSyncError)
+				{
+					$loginSectionParts += $syncResult.LoginSyncError
+				}
+				if ($loginSectionParts.Count -gt 0)
+				{
+					$syncFailureLogParts += "SQL Windows Logins:`r`n$($loginSectionParts -join "`r`n")"
+				}
+			}
+			
 			$syncFailureLogText = ($syncFailureLogParts -join "`r`n`r`n").Trim()
 		}
 		
@@ -5522,7 +5771,12 @@ function Invoke_Machine_Name_Change_Workflow
 			{
 				Set_Operation_Status -OperationStatus $OperationStatus -Key "MachineNameChange" -Status "Successful" -Message "Machine settings synced successfully." -Details "Requested machine name already matched '$script:newMachineName'; full INI + SQL sync was run without renaming."
 				Set_Label_Text -Label $script:machineNameLabel -Text "$script:newMachineName (sync refreshed)" -RefreshParent
-				Show_App_Message -Text "Full INI + SQL sync completed for '$script:newMachineName'. No reboot is required because the machine name did not change." -Title "Sync Complete" -Icon Information | Out-Null
+				$loginText = ""
+				if ($syncResult.LoginResult -and @($syncResult.LoginResult.Changes).Count -gt 0)
+				{
+					$loginText = "`r`n`r`nSQL logins updated:`r`n" + (@($syncResult.LoginResult.Changes) -join "`r`n")
+				}
+				Show_App_Message -Text ("Full INI + SQL sync completed for '$script:newMachineName'. No reboot is required because the machine name did not change." + $loginText) -Title "Sync Complete" -Icon Information | Out-Null
 			}
 			else
 			{
@@ -5541,11 +5795,11 @@ function Invoke_Machine_Name_Change_Workflow
 		{
 			$rebootMessage = if ($syncResult.Success)
 			{
-				"Machine name changed successfully to '$script:newMachineName'. The system will need to reboot for changes to take effect. Do you want to reboot now?"
+				"Machine name changed successfully to '$script:newMachineName'. The system will need to reboot for changes to take effect.`r`n`r`nAfter the reboot, run Change Machine Name again with the same name ('$script:newMachineName') to rename the SQL Windows logins (e.g. $oldMachineName\Administrator -> $script:newMachineName\Administrator) - Windows only reports the new name after restarting.`r`n`r`nDo you want to reboot now?"
 			}
 			else
 			{
-				"Machine name changed to '$script:newMachineName', but one or more INI/SQL updates failed. A reboot is still required for the rename. Do you want to reboot now?"
+				"Machine name changed to '$script:newMachineName', but one or more INI/SQL updates failed. A reboot is still required for the rename.`r`n`r`nAfter the reboot, run Change Machine Name again with the same name ('$script:newMachineName') to finish the sync and rename the SQL Windows logins.`r`n`r`nDo you want to reboot now?"
 			}
 			
 			$rebootIcon = if ($syncResult.Success)
@@ -5727,11 +5981,39 @@ function Invoke_Machine_Name_Sync
 		$sqlSyncError = $_.Exception.Message
 	}
 	
+	# Windows logins / database users still named after the old machine (POS001\Administrator ->
+	# POS005\Administrator). Windows reports the new name only after the reboot, so after a rename
+	# this finds nothing yet; the same-name sync after restarting does it.
+	$loginResult = $null
+	$loginSyncSuccess = $true
+	$loginSyncError = $null
+	try
+	{
+		$loginServer = $null
+		if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RuntimeDBSERVER') -and $sqlUpdateResult.RuntimeDBSERVER) { $loginServer = [string]$sqlUpdateResult.RuntimeDBSERVER }
+		elseif ($runtimeDbServer) { $loginServer = [string]$runtimeDbServer }
+		$loginResult = Update_SQL_Windows_Logins -ServerInstance $loginServer
+		if (-not $loginResult.Success)
+		{
+			$loginSyncSuccess = $false
+			$loginSyncError = (@($loginResult.Errors) -join " ")
+		}
+	}
+	catch
+	{
+		$loginSyncSuccess = $false
+		$loginSyncError = $_.Exception.Message
+	}
+	
 	if ($OperationStatus -and $OperationStatus.ContainsKey("SQLDatabaseUpdate"))
 	{
-		if ($sqlSyncSuccess)
+		if ($sqlSyncSuccess -and $loginSyncSuccess)
 		{
 			$detailParts = @("Protected SQL sync completed.")
+			if ($loginResult -and @($loginResult.Changes).Count -gt 0)
+			{
+				$detailParts += "SQL logins: $(@($loginResult.Changes) -join '; ')."
+			}
 			if ($sqlUpdateResult -and $sqlUpdateResult.ContainsKey('RunTabUpdated'))
 			{
 				$detailParts += "RUN updated: $($sqlUpdateResult.RunTabUpdated)."
@@ -5774,6 +6056,7 @@ function Invoke_Machine_Name_Sync
 				$detailParts += "Runtime SQL target: $runtimeDbServer."
 			}
 			
+			if ($loginSyncError) { $detailParts += "SQL logins: $loginSyncError" }
 			$OperationStatus["SQLDatabaseUpdate"].Status = "Failed"
 			$OperationStatus["SQLDatabaseUpdate"].Message = "Failed to update SQL tables after machine sync."
 			$OperationStatus["SQLDatabaseUpdate"].Details = ($detailParts -join " ")
@@ -5781,7 +6064,7 @@ function Invoke_Machine_Name_Sync
 	}
 	
 	return [PSCustomObject]@{
-		Success             = ($iniSyncSuccess -and $startupIniSuccess -and $sqlSyncSuccess)
+		Success             = ($iniSyncSuccess -and $startupIniSuccess -and $sqlSyncSuccess -and $loginSyncSuccess)
 		MachineContext      = $MachineContext
 		IniSyncSuccess      = $iniSyncSuccess
 		StartupIniSuccess   = $startupIniSuccess
@@ -5792,6 +6075,9 @@ function Invoke_Machine_Name_Sync
 		SqlSyncError        = $sqlSyncError
 		StartupIniDetails   = $startupIniResult.Details
 		SqlResult           = $sqlUpdateResult
+		LoginSyncSuccess    = $loginSyncSuccess
+		LoginSyncError      = $loginSyncError
+		LoginResult         = $loginResult
 		ConfiguredDbServer  = $configuredDbServer
 		RuntimeDbServer     = $runtimeDbServer
 	}
@@ -6769,6 +7055,23 @@ exit
 #                                     CHANGELOG
 #
 #######################################################################################################
+
+# ===================================================================================================
+#  v1.4.3  -  2026-12-07
+#  SQL Windows logins follow the machine name
+# ===================================================================================================
+#
+#  [FIX]  After a machine rename, SQL Windows logins kept the old machine name (POS001\Administrator
+#         on a machine now called POS005). Change Machine Name (and the same-name sync) and Update
+#         SQL Database now rename every login whose Windows account is now <this machine>\<user> to
+#         that name, rename its database users in every database, and reset @@SERVERNAME (takes
+#         effect when SQL Server restarts). Accounts are matched by SID, so nothing is guessed;
+#         domain and built-in accounts are left alone. A login whose account is gone (new machine
+#         SID) but whose user exists here gets a login for the local account with the same server
+#         roles, and its database users are moved to it.
+#  [CHG]  Windows reports the new name only after the reboot, so the rename message now says to run
+#         Change Machine Name again with the same name after restarting; that run renames the logins
+#         and lists what it changed.
 
 # ===================================================================================================
 #  v1.4.2  -  2026-10-30

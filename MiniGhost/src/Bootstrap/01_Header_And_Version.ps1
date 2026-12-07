@@ -17,8 +17,8 @@
 # ===================================================================================================
 
 # Script build version (cunsult with Alex_C.T before changing this)
-$VersionNumber = "1.4.2"
-$VersionDate = "2026-10-30"
+$VersionNumber = "1.4.3"
+$VersionDate = "2026-12-07"
 
 # Retrieve Major, Minor, Build, and Revision version numbers of PowerShell
 $major = $PSVersionTable.PSVersion.Major

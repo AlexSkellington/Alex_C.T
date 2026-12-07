@@ -159,6 +159,24 @@ function Invoke_Machine_Name_Change_Workflow
 				}
 			}
 			
+			if (-not $syncResult.LoginSyncSuccess)
+			{
+				$loginSectionParts = @()
+				if ($syncResult.LoginResult)
+				{
+					$loginSectionParts += @($syncResult.LoginResult.Errors)
+					$loginSectionParts += @($syncResult.LoginResult.Changes)
+				}
+				elseif ($syncResult.LoginSyncError)
+				{
+					$loginSectionParts += $syncResult.LoginSyncError
+				}
+				if ($loginSectionParts.Count -gt 0)
+				{
+					$syncFailureLogParts += "SQL Windows Logins:`r`n$($loginSectionParts -join "`r`n")"
+				}
+			}
+			
 			$syncFailureLogText = ($syncFailureLogParts -join "`r`n`r`n").Trim()
 		}
 		
@@ -168,7 +186,12 @@ function Invoke_Machine_Name_Change_Workflow
 			{
 				Set_Operation_Status -OperationStatus $OperationStatus -Key "MachineNameChange" -Status "Successful" -Message "Machine settings synced successfully." -Details "Requested machine name already matched '$script:newMachineName'; full INI + SQL sync was run without renaming."
 				Set_Label_Text -Label $script:machineNameLabel -Text "$script:newMachineName (sync refreshed)" -RefreshParent
-				Show_App_Message -Text "Full INI + SQL sync completed for '$script:newMachineName'. No reboot is required because the machine name did not change." -Title "Sync Complete" -Icon Information | Out-Null
+				$loginText = ""
+				if ($syncResult.LoginResult -and @($syncResult.LoginResult.Changes).Count -gt 0)
+				{
+					$loginText = "`r`n`r`nSQL logins updated:`r`n" + (@($syncResult.LoginResult.Changes) -join "`r`n")
+				}
+				Show_App_Message -Text ("Full INI + SQL sync completed for '$script:newMachineName'. No reboot is required because the machine name did not change." + $loginText) -Title "Sync Complete" -Icon Information | Out-Null
 			}
 			else
 			{
@@ -187,11 +210,11 @@ function Invoke_Machine_Name_Change_Workflow
 		{
 			$rebootMessage = if ($syncResult.Success)
 			{
-				"Machine name changed successfully to '$script:newMachineName'. The system will need to reboot for changes to take effect. Do you want to reboot now?"
+				"Machine name changed successfully to '$script:newMachineName'. The system will need to reboot for changes to take effect.`r`n`r`nAfter the reboot, run Change Machine Name again with the same name ('$script:newMachineName') to rename the SQL Windows logins (e.g. $oldMachineName\Administrator -> $script:newMachineName\Administrator) - Windows only reports the new name after restarting.`r`n`r`nDo you want to reboot now?"
 			}
 			else
 			{
-				"Machine name changed to '$script:newMachineName', but one or more INI/SQL updates failed. A reboot is still required for the rename. Do you want to reboot now?"
+				"Machine name changed to '$script:newMachineName', but one or more INI/SQL updates failed. A reboot is still required for the rename.`r`n`r`nAfter the reboot, run Change Machine Name again with the same name ('$script:newMachineName') to finish the sync and rename the SQL Windows logins.`r`n`r`nDo you want to reboot now?"
 			}
 			
 			$rebootIcon = if ($syncResult.Success)
