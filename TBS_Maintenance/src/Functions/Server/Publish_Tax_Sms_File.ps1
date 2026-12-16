@@ -1,11 +1,11 @@
 # ===================================================================================================
 # Stage SMS payload in the existing XF folder, then publish with archive cleared.
-# Never overwrite a different pending file. Back up archived previous payloads.
+# Never overwrite unrelated pending files. A follow-up can replace its exact earlier activation.
 # An identical retry does not rearm a file already marked processed by SMS.
 # ===================================================================================================
 function Publish_Tax_Sms_File
 {
-	param ([string]$Path, [string]$Content, [string]$BackupDirectory)
+	param ([string]$Path, [string]$Content, [string]$BackupDirectory, [string]$PreviousContent)
 	$ErrorActionPreference = 'Stop'
 	$folder = Split-Path -Parent $Path
 	if (-not [System.IO.Directory]::Exists($folder) -or (Split-Path -Leaf $Path) -ine 'Tax_Det_Load.sql') { throw 'Invalid SMS outbound destination.' }
@@ -14,16 +14,25 @@ function Publish_Tax_Sms_File
 	{
 		Write_Sms_File -Path $stage -Content $Content
 		$expected = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($stage))
+		$previousBytes = ''
+		if ($PreviousContent)
+		{
+			# Match the exact normalized bytes written by Write_Sms_File.
+			$previousText = [regex]::Replace($PreviousContent, '\r?\n', [Environment]::NewLine)
+			if (-not $previousText.EndsWith([Environment]::NewLine)) { $previousText += [Environment]::NewLine }
+			$previousBytes = [Convert]::ToBase64String([System.Text.Encoding]::GetEncoding(1252).GetBytes($previousText))
+		}
 		if ([System.IO.File]::Exists($Path))
 		{
 			$old = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path))
 			if ($old -ceq $expected) { return 'AlreadyPublished' }
-			if (-not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive)) { throw "Different unarchived TAX_DET load pending: $Path" }
+			$ownActivation = ($previousBytes -and $old -ceq $previousBytes)
+			if (-not $ownActivation -and -not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive)) { throw "Different unarchived TAX_DET load pending: $Path" }
 			$null = New-Item -Path $BackupDirectory -ItemType Directory -Force
 			$backup = Join-Path $BackupDirectory ('Previous_XF_Load_' + [guid]::NewGuid().ToString('N') + '.sql')
 			[System.IO.File]::Copy($Path, $backup, $false)
 			# Recheck the pending file before replacing it.
-			if (-not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive) -or [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) -cne $old) { throw 'Outbound file changed; retry.' }
+			if ((-not $ownActivation -and -not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive)) -or [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) -cne $old) { throw 'Outbound file changed; retry.' }
 			# Windows PowerShell 5.1 converts a null string argument to an empty path.
 			# File.Replace needs a legal backup filename on the destination volume.
 			# Keep the durable copy above and use a same-directory temporary swap backup.
