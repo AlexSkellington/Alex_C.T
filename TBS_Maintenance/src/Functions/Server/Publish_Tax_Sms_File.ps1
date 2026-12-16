@@ -25,12 +25,24 @@ function Publish_Tax_Sms_File
 			# Recheck the pending file before replacing it.
 			if (-not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive) -or [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) -cne $old) { throw 'Outbound file changed; retry.' }
 			[System.IO.File]::Replace($stage, $Path, $null)
-			if ([System.IO.File]::Exists($Path)) { [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]::Normal) }
 		}
 		else
 		{
-			# Same-directory rename preserves the staged file's cleared archive bit.
 			[System.IO.File]::Move($stage, $Path)
+		}
+
+		# Windows/SMB can set Archive during Move or Replace, even when the staged file
+		# was already normalized. Clear Archive on the actual deployed XF file LAST.
+		# Preserve other attributes rather than changing unrelated file flags.
+		$attributes = [int][System.IO.File]::GetAttributes($Path)
+		$attributes = $attributes -band (-bnot [int][System.IO.FileAttributes]::Archive)
+		if ($attributes -eq 0) { $attributes = [int][System.IO.FileAttributes]::Normal }
+		[System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$attributes)
+
+		# A deployment is not reported as published if the destination is still archived.
+		if ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive)
+		{
+			throw "Archive bit could not be cleared on deployed SMS file: $Path"
 		}
 		return 'Published'
 	}
