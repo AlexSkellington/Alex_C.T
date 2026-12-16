@@ -5,7 +5,7 @@
 #   Unattended tax job worker. Uses the same SQL client conventions as Pump_Tables. It journals
 #   each target's original values before any write, updates only selected fields in a serializable
 #   transaction, regenerates each master load file, and checks for intervening edits. Offline SQL
-#   targets remain pending. Host SMS queue delivery is supported for one-phase deployments only.
+#   targets remain pending. Host SMS queue publishes the effective phase, without remote acknowledgement.
 # ===================================================================================================
 
 function Invoke_Tax_Deployment_Job
@@ -55,25 +55,43 @@ function Invoke_Tax_Deployment_Job
 				# Native Host delivery is a separate route, not a SQL success or fallback.
 				if ($target.PSObject.Properties['QueuePath'] -and $target.QueuePath)
 				{
-					if ($plan.EndUtc) { throw 'Timed follow-up is not supported for native SMS delivery.' }
+					# A temporary activation remains open until the follow-up has been published.
+					if ($phase -eq 'Activate' -and $target.State -eq 'ActivationQueued') { continue }
 					$source = @($plan.Targets | Where-Object { $_.IsSource -and $_.LoadPath })
 					if ($source.Count -ne 1) { throw 'Native SMS requires one verified Host source.' }
+					$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
 					if ($source[0].State -eq 'Conflict')
 					{
 						$target.State = 'Conflict'
-						$target.LastError = 'Host SQL did not commit; nothing was queued.'
+						$target.LastError = 'Host SQL could not reach effective phase; review any previously queued activation.'
 					}
-					elseif ($source[0].State -eq 'Done')
+					elseif ($source[0].State -eq 'Skipped')
+					{
+						$target.State = 'Skipped'
+						$target.LastError = 'Original phase skipped because Host activation never began.'
+					}
+					elseif ($source[0].State -eq $required)
 					{
 						try
 						{
 							if (-not $plan.SmsPayload) { throw 'Missing captured SMS payload.' }
+							# Older one-phase jobs do not have a phase field; accept only activation.
+							if ($plan.PSObject.Properties['SmsPayloadPhase'])
+							{
+								if ($plan.SmsPayloadPhase -ne $phase) { throw 'Captured payload is not for the effective phase.' }
+							}
+							elseif ($phase -ne 'Activate') { throw 'Missing follow-up payload phase.' }
+							if ((Get_Tax_Deployment_Phase -Plan $plan) -ne $phase) { throw 'Effective phase changed before SMS publication; retry.' }
 							$backupDir = Join-Path (Join-Path $Root 'Backups') ([string]$plan.Id)
 							$backupDir = Join-Path $backupDir ('XF' + $target.Store + '901')
-							$result = Publish_Tax_Sms_File -Path $target.QueuePath -Content $plan.SmsPayload -BackupDirectory $backupDir
-							$target.State = 'Queued'
-							$target.LastError = 'SMS file published; remote SQL not verified.'
-							& $log ($plan.Id + ' ' + $target.Name + ': ' + $result + ' ' + $target.QueuePath)
+							$previous = ''
+							if ($phase -ne 'Activate' -and $plan.PSObject.Properties['SmsActivationPayload']) { $previous = $plan.SmsActivationPayload }
+							# Supersede only the exact activation payload from this same plan, never
+							# a different pending SMS file. An already transferred file cannot be recalled.
+							$result = Publish_Tax_Sms_File -Path $target.QueuePath -Content $plan.SmsPayload -BackupDirectory $backupDir -PreviousContent $previous
+							$target.State = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'ActivationQueued' } else { 'Queued' }
+							$target.LastError = "$phase SMS file published; remote SQL not verified."
+							& $log ($plan.Id + ' ' + $target.Name + ': ' + $phase + ' ' + $result + ' ' + $target.QueuePath)
 						}
 						catch
 						{
@@ -234,6 +252,10 @@ function Invoke_Tax_Deployment_Job
 						{
 							# Preserve the Host master template; outbound files use ADDRPL like Pump_Tables.
 							$plan.SmsPayload = $content -replace '(?i)(@UPDATE_BATCH\s*\(\s*JOB\s*=\s*)ADD(?=\s*,)', '$1ADDRPL'
+							if (-not $plan.PSObject.Properties['SmsPayloadPhase']) { $plan | Add-Member -NotePropertyName SmsPayloadPhase -NotePropertyValue '' }
+							if (-not $plan.PSObject.Properties['SmsActivationPayload']) { $plan | Add-Member -NotePropertyName SmsActivationPayload -NotePropertyValue '' }
+							$plan.SmsPayloadPhase = $phase
+							if ($phase -eq 'Activate') { $plan.SmsActivationPayload = $plan.SmsPayload }
 							Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
 						}
 						$stage = $target.LoadPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'

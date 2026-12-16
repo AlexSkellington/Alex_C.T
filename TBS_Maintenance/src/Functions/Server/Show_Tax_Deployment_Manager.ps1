@@ -216,7 +216,6 @@ function Show_Tax_Deployment_Manager
 		if ($lanes.Checked -and $role -eq 'Host')
 		{
 			$native = ($routeMode.SelectedIndex -eq 0)
-			if ($native -and $endUtc) { throw 'Native SMS XF delivery currently supports one effective change only. For timed restoration or follow-up, choose direct SQL until SMS ordering and original-value recovery are verified.' }
 			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath)
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
@@ -240,6 +239,10 @@ function Show_Tax_Deployment_Manager
 		if ($queueTargets.Count)
 		{
 			$preview += '', 'Native SMS: full Host TAX_DET load with ADDRPL will be queued; existing matching store rows may be replaced. Delivery is not verified remotely.'
+			if ($endUtc)
+			{
+				$preview += 'Follow-up: publish the effective Host load at the second date. Restore original means original Host values, not individual store values. SMS transport may delay remote application.'
+			}
 			foreach ($t in $queueTargets) { $preview += $t.QueuePath }
 		}
 		else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
@@ -278,7 +281,7 @@ function Show_Tax_Deployment_Manager
 		$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 		$taskName = 'TBS Tax Deployment Manager'
 		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
-		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = '' }
+		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = '' }
 		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
 		$lock.Dispose()
 		$lock = $null

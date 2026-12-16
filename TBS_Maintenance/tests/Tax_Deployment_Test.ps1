@@ -67,6 +67,15 @@ try
 	if ((Publish_Tax_Sms_File -Path $queue -Content ($result + 'different') -BackupDirectory $backups) -ne 'Published') { throw 'Archived payload replacement failed' }
 	if ([System.IO.File]::GetAttributes($queue) -band [System.IO.FileAttributes]::Archive) { throw 'Replacement archive bit was not cleared' }
 	if (@(Get-ChildItem -LiteralPath $backups -Filter '*.sql').Count -ne 1) { throw 'Old queue payload not backed up' }
+	# A due follow-up may supersede only its own still-pending activation payload.
+	$activation = $result + 'different'
+	$followup = $result + 'follow-up'
+	$rejected = $false
+	try { $null = Publish_Tax_Sms_File -Path $queue -Content $followup -BackupDirectory $backups -PreviousContent 'unrelated' } catch { $rejected = $true }
+	if (-not $rejected) { throw 'Follow-up overwrote an unrelated pending payload' }
+	if ((Publish_Tax_Sms_File -Path $queue -Content $followup -BackupDirectory $backups -PreviousContent $activation) -ne 'Published') { throw 'Follow-up did not supersede own pending activation' }
+	if ([System.IO.File]::GetAttributes($queue) -band [System.IO.FileAttributes]::Archive) { throw 'Follow-up archive bit was not cleared' }
+	if (-not ([System.IO.File]::ReadAllText($queue).Contains('follow-up'))) { throw 'Follow-up content not published' }
 }
 finally { Remove-Item -LiteralPath $testOffice -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment pure-function tests passed'
