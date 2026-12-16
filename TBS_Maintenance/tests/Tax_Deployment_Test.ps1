@@ -4,6 +4,12 @@ $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Functions\Server'
 . (Join-Path $src 'Get_Tax_Deployment_Phase.ps1')
 . (Join-Path $src 'ConvertTo_Tax_Det_Load.ps1')
 . (Join-Path $src 'Save_Tax_Deployment_State.ps1')
+. (Join-Path $src 'Get_Tax_Server_Role.ps1')
+if ((Get_Tax_Server_Role '999' '901' 'STORESQL') -ne 'Host') { throw 'Legacy Host role failed' }
+if ((Get_Tax_Server_Role '001' '901' 'HOSTSQL') -ne 'Host') { throw 'HOSTSQL role failed' }
+if ((Get_Tax_Server_Role '001' '901' 'STORESQL') -ne 'Store') { throw 'Store role failed' }
+if ((Get_Tax_Server_Role '999' '001' 'LANESQL') -ne 'Unsupported') { throw 'Lane role guard failed' }
+if ((Get_Tax_Server_Role '999' '901' 'LANESQL') -ne 'Unsupported') { throw 'Invalid database guard failed' }
 $now = [datetime]::UtcNow
 $p = [pscustomobject]@{ StartUtc = $now.AddHours(1); EndUtc = $now.AddHours(2); RestoreMode = 'Original' }
 if ((Get_Tax_Deployment_Phase $p $now) -ne 'Wait') { throw 'Future plan must wait' }
