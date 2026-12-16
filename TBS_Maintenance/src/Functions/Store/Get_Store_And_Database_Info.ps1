@@ -473,81 +473,13 @@ function Get_Store_And_Database_Info
 			{
 				try
 				{
-					# Node-role badge: legacy Hosts may use STORESQL with store 999.
+					# Node-role badge from DBNAME (the store number / name are in the info strip)
 					$roleDb = ([string]$script:FunctionResults['DBNAME']).Trim().ToUpper()
-					if ($roleDb -eq 'STORESQL' -and [string]$script:FunctionResults['StoreNumber'] -match '^0*999 = $null
-					switch ($roleDb)
+					# Legacy Hosts can use STORESQL. Store 999 / terminal 901 takes precedence.
+					if ($roleDb -eq 'STORESQL' -and ([string]$script:FunctionResults['StoreNumber']) -match '^0*999$' -and ([string]$script:FunctionResults['Terminal']) -match '^0*901$')
 					{
-						'STORESQL' { $roleText = 'STORE SERVER'; $roleColor = [System.Drawing.Color]::FromArgb(16, 124, 64) }
-						'HOSTSQL' { $roleText = 'HOST SERVER'; $roleColor = [System.Drawing.Color]::FromArgb(196, 98, 16) }
-						'LANESQL' { $roleText = 'LANE'; $roleColor = [System.Drawing.Color]::FromArgb(0, 103, 192) }
+						$roleDb = 'HOSTSQL'
 					}
-					$script:NodeRoleText = $roleText
-					if ($roleText)
-					{
-						$bannerDateLabel.Text = $roleText
-						$bannerDateLabel.BackColor = $roleColor
-						$bannerDateLabel.Visible = $true
-					}
-					else { $bannerDateLabel.Visible = $false }
-					$anyLabelChanged = $true
-					try { if ($layoutBanner) { & $layoutBanner } } catch { }
-				}
-				catch { }
-			}
-			if ($null -ne $smsVersionLabel)
-			{
-				$smsVersionLabel.Text = "SMS Version: $($script:FunctionResults['SMSVersionFull'])"
-				$anyLabelChanged = $true
-			}
-
-			if ($anyLabelChanged)
-			{
-				if ($null -ne $script:MainForm) { $script:MainForm.Refresh() }
-				try { [System.Windows.Forms.Application]::DoEvents() }
-				catch { }
-			}
-		}
-		catch { }
-	}
-}
- -and [string]$script:FunctionResults['Terminal'] -match '^0*901 = $null
-					switch ($roleDb)
-					{
-						'STORESQL' { $roleText = 'STORE SERVER'; $roleColor = [System.Drawing.Color]::FromArgb(16, 124, 64) }
-						'HOSTSQL' { $roleText = 'HOST SERVER'; $roleColor = [System.Drawing.Color]::FromArgb(196, 98, 16) }
-						'LANESQL' { $roleText = 'LANE'; $roleColor = [System.Drawing.Color]::FromArgb(0, 103, 192) }
-					}
-					$script:NodeRoleText = $roleText
-					if ($roleText)
-					{
-						$bannerDateLabel.Text = $roleText
-						$bannerDateLabel.BackColor = $roleColor
-						$bannerDateLabel.Visible = $true
-					}
-					else { $bannerDateLabel.Visible = $false }
-					$anyLabelChanged = $true
-					try { if ($layoutBanner) { & $layoutBanner } } catch { }
-				}
-				catch { }
-			}
-			if ($null -ne $smsVersionLabel)
-			{
-				$smsVersionLabel.Text = "SMS Version: $($script:FunctionResults['SMSVersionFull'])"
-				$anyLabelChanged = $true
-			}
-
-			if ($anyLabelChanged)
-			{
-				if ($null -ne $script:MainForm) { $script:MainForm.Refresh() }
-				try { [System.Windows.Forms.Application]::DoEvents() }
-				catch { }
-			}
-		}
-		catch { }
-	}
-}
-) { $roleDb = 'HOSTSQL' }
 					$roleText = $null
 					$roleColor = $null
 					switch ($roleDb)
