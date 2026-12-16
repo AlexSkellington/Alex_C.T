@@ -1,0 +1,275 @@
+# ===================================================================================================
+# FUNCTION: Show_Tax_Deployment_Manager
+# Opens a tax editor and schedules a persistent, SQL-only store deployment.
+# Host and SMS-file-only routes require integration testing before enabling.
+# ===================================================================================================
+
+function Show_Tax_Deployment_Manager
+{
+	$ErrorActionPreference = 'Stop'
+	$conn = $null
+	$dialog = $null
+	$lock = $null
+	try
+	{
+		$store = [string]$script:FunctionResults['StoreNumber']
+		if ($store -notmatch '^\d{3,4}$' -or $store -eq '999' -or $script:FunctionResults['Terminal'] -ne '901') { throw 'This draft supports store terminal 901 only; Host routing is not validated.' }
+		$cs = Normalize_Sql_ConnectionString -RawConnectionString $script:FunctionResults['ConnectionString']
+		$builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($cs)
+		if (-not $builder.IntegratedSecurity) { throw 'Windows authentication is required.' }
+		$conn = New-Object System.Data.SqlClient.SqlConnection($cs)
+		$conn.Open()
+		$data = Get_Tax_Deployment_Data -Connection $conn
+		$conn.Dispose()
+		$conn = $null
+		$root = Join-Path $script:ScriptsFolder 'Tax_Deployment'
+		$jobs = Join-Path $root 'Jobs'
+		$dialog = New-Object System.Windows.Forms.Form
+		$dialog.Text = "Tax Deployment Manager - Store $store"
+		$dialog.StartPosition = 'CenterScreen'
+		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 650)
+		$dialog.FormBorderStyle = 'FixedDialog'
+		$dialog.MaximizeBox = $false
+		$dialog.Font = [System.Drawing.Font]::new('Segoe UI', 10)
+		$label = New-Object System.Windows.Forms.Label
+		$label.Text = 'Tax configuration | Edit existing records. Blank means SQL NULL.'
+		$label.Font = [System.Drawing.Font]::new('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
+		$label.SetBounds(16, 12, 960, 34)
+		$dialog.Controls.Add($label)
+		$grid = New-Object System.Windows.Forms.DataGridView
+		$grid.SetBounds(16, 55, 968, 305)
+		$grid.AllowUserToAddRows = $false
+		$grid.AllowUserToDeleteRows = $false
+		$grid.RowHeadersVisible = $false
+		$grid.AutoSizeColumnsMode = 'Fill'
+		$fields = [ordered]@{ F3060 = 'Tax ID'; F3061 = 'Description'; F3062 = 'Rate'; F3063 = 'Start'; F3064 = 'Round'; F3065 = 'ByLine'; F3066 = 'VAT'; F3067 = 'Addon'; F3068 = 'Taxable TLZ'; F3069 = 'Tax TLZ'; F3070 = 'Exempt TLZ' }
+		foreach ($field in $fields.Keys)
+		{
+			$i = $grid.Columns.Add($field, $fields[$field])
+			$grid.Columns[$i].ReadOnly = ($field -eq 'F3060')
+		}
+		$culture = [System.Globalization.CultureInfo]::InvariantCulture
+		foreach ($row in $data.Rows)
+		{
+			$values = @()
+			foreach ($field in $fields.Keys)
+			{
+				$v = $row.$field
+				$values += $(if ($null -eq $v) { '' } elseif ($v -is [bool]) { if ($v) { '1' } else { '0' } } elseif ($v -is [System.IFormattable]) { $v.ToString($null, $culture) } else { [string]$v })
+			}
+			$i = $grid.Rows.Add([object[]]$values)
+			$grid.Rows[$i].Tag = $values
+		}
+		$dialog.Controls.Add($grid)
+		$mode = New-Object System.Windows.Forms.ComboBox
+		$mode.DropDownStyle = 'DropDownList'
+		$mode.Items.AddRange(@('Deploy now', 'Deploy later', 'Deploy now and follow up', 'Deploy later and follow up'))
+		$mode.SelectedIndex = 0
+		$mode.SetBounds(16, 375, 310, 30)
+		$dialog.Controls.Add($mode)
+		$startPicker = New-Object System.Windows.Forms.DateTimePicker
+		$startPicker.Format = 'Custom'
+		$startPicker.CustomFormat = 'yyyy-MM-dd HH:mm:ss'
+		$startPicker.Value = (Get-Date).AddHours(1)
+		$startPicker.SetBounds(340, 375, 250, 30)
+		$dialog.Controls.Add($startPicker)
+		$restore = New-Object System.Windows.Forms.ComboBox
+		$restore.DropDownStyle = 'DropDownList'
+		$restore.Items.AddRange(@('Restore original fields', 'Apply custom follow-up values'))
+		$restore.SelectedIndex = 0
+		$restore.SetBounds(16, 415, 310, 30)
+		$dialog.Controls.Add($restore)
+		$endPicker = New-Object System.Windows.Forms.DateTimePicker
+		$endPicker.Format = 'Custom'
+		$endPicker.CustomFormat = 'yyyy-MM-dd HH:mm:ss'
+		$endPicker.Value = (Get-Date).AddDays(1)
+		$endPicker.SetBounds(340, 415, 250, 30)
+		$dialog.Controls.Add($endPicker)
+		$lanes = New-Object System.Windows.Forms.CheckBox
+		$lanes.Text = 'Include selected SQL lanes'
+		$lanes.SetBounds(610, 375, 360, 30)
+		$dialog.Controls.Add($lanes)
+		$status = New-Object System.Windows.Forms.TextBox
+		$status.Multiline = $true
+		$status.ReadOnly = $true
+		$status.ScrollBars = 'Vertical'
+		$status.SetBounds(16, 460, 968, 125)
+		$dialog.Controls.Add($status)
+		$refresh = {
+			$lines = @()
+			if (Test-Path -LiteralPath $jobs)
+			{
+				foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File | Sort-Object LastWriteTime -Descending))
+				{
+					try
+					{
+						$p = Import-Clixml -LiteralPath $job.FullName
+						$lines += "$($p.Id) | $($p.Status) | $($p.StartUtc)"
+						foreach ($t in $p.Targets) { $lines += "  $($t.Name): $($t.State) $($t.LastError)" }
+					}
+					catch { $lines += "Unreadable job: $($job.Name)" }
+				}
+			}
+			$status.Lines = [string[]]$lines
+		}
+		& $refresh
+		$refreshButton = New-Object System.Windows.Forms.Button
+		$refreshButton.Text = 'Refresh history'
+		$refreshButton.SetBounds(16, 600, 155, 34)
+		$refreshButton.Add_Click({ & $refresh })
+		$dialog.Controls.Add($refreshButton)
+		$cancel = New-Object System.Windows.Forms.Button
+		$cancel.Text = 'Close'
+		$cancel.DialogResult = 'Cancel'
+		$cancel.SetBounds(824, 600, 160, 34)
+		$dialog.CancelButton = $cancel
+		$dialog.Controls.Add($cancel)
+		$submit = New-Object System.Windows.Forms.Button
+		$submit.Text = 'Review deployment'
+		$submit.DialogResult = 'OK'
+		$submit.SetBounds(628, 600, 186, 34)
+		$dialog.Controls.Add($submit)
+		$sync = {
+			$startPicker.Enabled = ($mode.SelectedIndex -in @(1, 3))
+			$restore.Enabled = ($mode.SelectedIndex -ge 2)
+			$endPicker.Enabled = $restore.Enabled
+		}
+		$mode.Add_SelectedIndexChanged({ & $sync })
+		& $sync
+		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $dialog }
+		if ($dialog.ShowDialog() -ne 'OK') { return }
+		[void]$grid.EndEdit()
+		$changes = @()
+		foreach ($row in $grid.Rows)
+		{
+			for ($i = 1; $i -lt $grid.Columns.Count; $i++)
+			{
+				$v = [string]$row.Cells[$i].Value
+				$old = [string]$row.Tag[$i]
+				if ($v -ceq $old) { continue }
+				$changes += [pscustomobject]@{ Id = [string]$row.Cells[0].Value; Field = $grid.Columns[$i].Name; Expected = $old; Value = $v; Later = $old }
+			}
+		}
+		if (-not $changes.Count) { throw 'No tax fields were changed.' }
+		$startUtc = if ($mode.SelectedIndex -in @(1, 3)) { $startPicker.Value.ToUniversalTime() } else { [datetime]::UtcNow }
+		if ($mode.SelectedIndex -in @(1, 3) -and $startUtc -le [datetime]::UtcNow) { throw 'Select a future activation time.' }
+		$endUtc = $null
+		$restoreMode = 'None'
+		if ($mode.SelectedIndex -ge 2)
+		{
+			$endUtc = $endPicker.Value.ToUniversalTime()
+			if ($endUtc -le $startUtc) { throw 'Follow-up must be later than activation.' }
+			$restoreMode = if ($restore.SelectedIndex -eq 0) { 'Original' } else { 'Custom' }
+			if ($restoreMode -eq 'Custom')
+			{
+				$follow = New-Object System.Windows.Forms.Form
+				$follow.Text = 'Custom follow-up values'
+				$follow.StartPosition = 'CenterScreen'
+				$follow.ClientSize = [System.Drawing.Size]::new(700, 350)
+				$fg = New-Object System.Windows.Forms.DataGridView
+				$fg.Dock = 'Top'
+				$fg.Height = 290
+				$fg.AllowUserToAddRows = $false
+				$fg.AllowUserToDeleteRows = $false
+				$fg.AutoSizeColumnsMode = 'Fill'
+				foreach ($name in @('Tax ID', 'Field', 'Activation', 'Follow-up')) { [void]$fg.Columns.Add($name, $name) }
+				foreach ($i in 0..2) { $fg.Columns[$i].ReadOnly = $true }
+				foreach ($c in $changes) { [void]$fg.Rows.Add([object[]]@($c.Id, $fields[$c.Field], $c.Value, $c.Expected)) }
+				$follow.Controls.Add($fg)
+				$ok = New-Object System.Windows.Forms.Button
+				$ok.Text = 'Use follow-up values'
+				$ok.DialogResult = 'OK'
+				$ok.SetBounds(480, 305, 200, 32)
+				$follow.Controls.Add($ok)
+				try
+				{
+					if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $follow }
+					if ($follow.ShowDialog() -ne 'OK') { return }
+					[void]$fg.EndEdit()
+					for ($i = 0; $i -lt $changes.Count; $i++) { $changes[$i].Later = [string]$fg.Rows[$i].Cells[3].Value }
+				}
+				finally { $follow.Dispose() }
+			}
+		}
+		# Reject invalid values before creating the job; the worker rechecks live types.
+		foreach ($c in $changes)
+		{
+			foreach ($v in @($c.Value, $c.Later))
+			{
+				if ($c.Field -in @('F3065', 'F3066') -and $v -notin @('', '0', '1')) { throw 'ByLine and VAT accept blank, 0 or 1.' }
+				if ($c.Field -ne 'F3061' -and $v -and $v -notmatch '^[+-]?\d+(?:\.\d+)?$') { throw "Invalid numeric value: $($c.Field)." }
+			}
+		}
+		$load = Join-Path $script:OfficePath 'Load\Tax_Det_Load.sql'
+		$null = ConvertTo_Tax_Det_Load -Rows $data.Rows -Template ([System.IO.File]::ReadAllText($load, [System.Text.Encoding]::GetEncoding(1252)))
+		$targets = @([pscustomobject]@{ Name = "Store $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
+		if ($lanes.Checked)
+		{
+			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane'
+			if (-not $selection -or -not $selection.Lanes) { return }
+			foreach ($lane in $selection.Lanes)
+			{
+				$info = Get_All_Lanes_Database_Info -LaneNumber $lane
+				if (-not $info -or $info.DBName -ne 'LANESQL') { throw "Lane $lane has no verified LANESQL route." }
+				$route = if ($script:LaneProtocols[$lane] -eq 'Named Pipes') { $info.NamedPipesConnStr } else { $info.TcpConnStr }
+				if (-not $route) { throw "Lane $lane has no SQL route." }
+				$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; State = 'Pending'; Original = @(); LastError = '' }
+			}
+		}
+		$preview = @("Targets: $($targets.Name -join ', ')", "Activation: $($startUtc.ToLocalTime())", "Follow-up: $restoreMode $endUtc", '', 'Changes:')
+		foreach ($c in $changes) { $preview += "Tax $($c.Id) $($fields[$c.Field]): [$($c.Expected)] -> [$($c.Value)] (follow-up: [$($c.Later)])" }
+		$preview += '', 'SQL-only draft; file-only targets are not deployed.'
+		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
+
+		# Restrict SYSTEM worker inputs to administrators and SYSTEM.
+		$null = New-Item -Path $root -ItemType Directory -Force
+		$acl = Get-Acl -LiteralPath $root
+		$acl.SetAccessRuleProtection($true, $false)
+		foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleAll($rule) }
+		foreach ($sid in @('S-1-5-18', 'S-1-5-32-544'))
+		{
+			$identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+			$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+			$acl.AddAccessRule($rule)
+		}
+		Set-Acl -LiteralPath $root -AclObject $acl
+		foreach ($dir in @($jobs, (Join-Path $root 'Backups'))) { $null = New-Item -Path $dir -ItemType Directory -Force }
+		$lock = [System.IO.File]::Open((Join-Path $root 'queue.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+		foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File))
+		{
+			$p = Import-Clixml -LiteralPath $job.FullName
+			if ($p.Status -in @('Pending', 'Attention')) { throw 'A deployment is pending or needs attention. Resolve it before creating another plan.' }
+		}
+		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
+		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
+		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Invoke_Tax_Deployment_Job'))
+		{
+			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
+		}
+		$workerText += 'Invoke_Tax_Deployment_Job -Root $Root'
+		[System.IO.File]::WriteAllText($workerPath, $workerText, [System.Text.Encoding]::ASCII)
+		$action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '"')
+		$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+		$boot = New-ScheduledTaskTrigger -AtStartup
+		$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+		$taskName = 'TBS Tax Deployment Manager'
+		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
+		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending' }
+		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
+		$lock.Dispose()
+		$lock = $null
+		Start-ScheduledTask -TaskName $taskName
+		Write_Log "Tax deployment $($plan.Id) queued. Review history for verified results." 'green'
+	}
+	catch
+	{
+		Write_Log "Tax deployment: $($_.Exception.Message)" 'red'
+		[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Tax Deployment Manager', 'OK', 'Warning')
+	}
+	finally
+	{
+		if ($lock) { $lock.Dispose() }
+		if ($conn) { $conn.Dispose() }
+		if ($dialog) { $dialog.Dispose() }
+	}
+}
