@@ -4,12 +4,12 @@
 # Description:
 #   Experimental direct SQL route from a Host. Active STO_TAB stores are matched to TER_TAB
 #   terminal 901 using the @machine convention from Retrieve_Nodes. Each selected remote
-#   store must expose a matching Startup.ini and native master load file. No SMS queue is sent.
+#   store must expose a matching Startup.ini and native master load file. Native SMS uses existing local XF folders instead.
 # ===================================================================================================
 
 function Select_Tax_Host_Stores
 {
-	param ([string]$ConnectionString, [string]$HostStore)
+	param ([string]$ConnectionString, [string]$HostStore, [switch]$SmsFile, [string]$OfficePath)
 	$ErrorActionPreference = 'Stop'
 	$conn = New-Object System.Data.SqlClient.SqlConnection($ConnectionString)
 	$cmd = $null
@@ -28,6 +28,7 @@ JOIN dbo.TER_TAB t ON s.F1000=t.F1056
 WHERE s.F1181=1 AND t.F1057='901'
 ORDER BY s.F1000;
 '@
+		if ($SmsFile) { $cmd.CommandText = 'SELECT DISTINCT F1000, F1018 FROM dbo.STO_TAB WHERE F1181=1 ORDER BY F1000;' }
 		$reader = $cmd.ExecuteReader()
 		while ($reader.Read())
 		{
@@ -35,6 +36,12 @@ ORDER BY s.F1000;
 			if ($id -notmatch '^\d{1,4}$') { continue }
 			$id = ([int]$id).ToString('000')
 			if ($id -eq '999' -or $id -eq $HostStore) { continue }
+			if ($SmsFile)
+			{
+				if ($id -eq '000') { continue }
+				$entries[$id] = @([pscustomobject]@{ Store = $id; Machine = ('XF' + $id + '901'); Label = ([string]$reader['F1018']).Trim() })
+				continue
+			}
 			$path = ([string]$reader['F1125']).Trim()
 			if ($path -notmatch '^@([A-Za-z0-9][A-Za-z0-9.-]{0,252})$') { continue }
 			$machine = $Matches[1]
@@ -56,14 +63,21 @@ ORDER BY s.F1000;
 		$node = $nodes[0]
 		$choices["$id | $($node.Label) | $($node.Machine)"] = $node
 	}
-	if (-not $choices.Count) { throw 'No unambiguous active store-server mappings found. Native SMS Host routing is not implemented.' }
-	$selected = @(Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt 'Select stores for experimental direct SQL deployment.' -Items @($choices.Keys | Sort-Object) -Width 550)
+	if (-not $choices.Count) { throw 'No unambiguous active store-server mappings found. Check active store records.' }
+	$prompt = if ($SmsFile) { 'Select stores for native SMS outbound file deployment.' } else { 'Select stores for experimental direct SQL deployment.' }
+	$selected = @(Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt $prompt -Items @($choices.Keys | Sort-Object) -Width 550)
 	if (-not $selected.Count) { return }
 	$result = @()
 	foreach ($item in $selected)
 	{
 		$node = $choices[$item]
 		if (-not $node) { throw 'Unknown store selection.' }
+		if ($SmsFile)
+		{
+			$queue = Get_Tax_Sms_Queue_Path -OfficePath $OfficePath -StoreNumber $node.Store
+			$result += [pscustomobject]@{ Name = "Store $($node.Store) - $($node.Machine)"; Store = $node.Store; IsSource = $false; ConnectionString = ''; LoadPath = ''; QueuePath = $queue; State = 'Pending'; Original = @(); LastError = '' }
+			continue
+		}
 		$share = '\\' + $node.Machine + '\storeman'
 		$ini = Join-Path $share 'Startup.ini'
 		$identity = @{}

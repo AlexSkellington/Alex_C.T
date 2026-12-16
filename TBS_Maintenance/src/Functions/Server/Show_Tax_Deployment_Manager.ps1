@@ -87,9 +87,18 @@ function Show_Tax_Deployment_Manager
 		$endPicker.SetBounds(340, 415, 250, 30)
 		$dialog.Controls.Add($endPicker)
 		$lanes = New-Object System.Windows.Forms.CheckBox
-		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores (direct SQL)' } else { 'Include selected SQL lanes' }
+		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores' } else { 'Include selected SQL lanes' }
 		$lanes.SetBounds(610, 375, 360, 30)
 		$dialog.Controls.Add($lanes)
+		$routeMode = New-Object System.Windows.Forms.ComboBox
+		$routeMode.DropDownStyle = 'DropDownList'
+		$routeMode.Items.AddRange(@('SMS XF folders (full Host load)', 'Direct SQL (per-store snapshot)'))
+		$routeMode.SelectedIndex = 0
+		$routeMode.SetBounds(610, 415, 360, 30)
+		$routeMode.Visible = ($role -eq 'Host')
+		$routeMode.Enabled = $false
+		$lanes.Add_CheckedChanged({ $routeMode.Enabled = $lanes.Checked })
+		$dialog.Controls.Add($routeMode)
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
 		$status.ReadOnly = $true
@@ -206,7 +215,9 @@ function Show_Tax_Deployment_Manager
 		$targets = @([pscustomobject]@{ Name = "$role $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
 		if ($lanes.Checked -and $role -eq 'Host')
 		{
-			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store)
+			$native = ($routeMode.SelectedIndex -eq 0)
+			if ($native -and $endUtc) { throw 'Native SMS XF delivery currently supports one effective change only. For timed restoration or follow-up, choose direct SQL until SMS ordering and original-value recovery are verified.' }
+			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath)
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
 		}
@@ -225,7 +236,13 @@ function Show_Tax_Deployment_Manager
 		}
 		$preview = @("Targets: $($targets.Name -join ', ')", "Activation: $($startUtc.ToLocalTime())", "Follow-up: $restoreMode $endUtc", '', 'Changes:')
 		foreach ($c in $changes) { $preview += "Tax $($c.Id) $($fields[$c.Field]): [$($c.Expected)] -> [$($c.Value)] (follow-up: [$($c.Later)])" }
-		$preview += '', 'SQL-only draft; native Host routing, file-only targets and remote store lanes are not deployed.'
+		$queueTargets = @($targets | Where-Object { $_.PSObject.Properties['QueuePath'] -and $_.QueuePath })
+		if ($queueTargets.Count)
+		{
+			$preview += '', 'Native SMS: full Host TAX_DET load with ADDRPL will be queued; existing matching store rows may be replaced. Delivery is not verified remotely.'
+			foreach ($t in $queueTargets) { $preview += $t.QueuePath }
+		}
+		else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
 		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
 
 		# Restrict SYSTEM worker inputs to administrators and SYSTEM.
@@ -249,7 +266,7 @@ function Show_Tax_Deployment_Manager
 		}
 		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
 		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Invoke_Tax_Deployment_Job'))
+		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Invoke_Tax_Deployment_Job'))
 		{
 			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
 		}
@@ -261,7 +278,7 @@ function Show_Tax_Deployment_Manager
 		$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 		$taskName = 'TBS Tax Deployment Manager'
 		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
-		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending' }
+		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = '' }
 		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
 		$lock.Dispose()
 		$lock = $null

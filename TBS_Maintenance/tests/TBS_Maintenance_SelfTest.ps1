@@ -1050,6 +1050,13 @@ else
 # 4) Summary
 # --------------------------------------------------------------------------
 Write-Host ''
+try
+{
+	& (Join-Path $PSScriptRoot 'Tax_Deployment_Test.ps1')
+	Check 'Tax deployment phase, load and XF queue tests' $true ''
+}
+catch { Check 'Tax deployment phase, load and XF queue tests' $false $_.Exception.Message }
+
 Write-Host ("RESULT: {0} passed, {1} failed, {2} skipped" -f $pass, $fail, $skip)
 if ($fail -gt 0)
 {
