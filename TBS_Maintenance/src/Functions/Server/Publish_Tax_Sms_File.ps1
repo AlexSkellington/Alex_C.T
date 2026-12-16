@@ -24,7 +24,13 @@ function Publish_Tax_Sms_File
 			[System.IO.File]::Copy($Path, $backup, $false)
 			# Recheck the pending file before replacing it.
 			if (-not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Archive) -or [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) -cne $old) { throw 'Outbound file changed; retry.' }
-			[System.IO.File]::Replace($stage, $Path, $null)
+			# Windows PowerShell 5.1 converts a null string argument to an empty path.
+			# File.Replace needs a legal backup filename on the destination volume.
+			# Keep the durable copy above and use a same-directory temporary swap backup.
+			$swapBackup = $stage + '.bak'
+			[System.IO.File]::Replace($stage, $Path, $swapBackup)
+			# The durable backup already exists; this temporary copy is no longer needed.
+			if ([System.IO.File]::Exists($swapBackup)) { [System.IO.File]::Delete($swapBackup) }
 		}
 		else
 		{
