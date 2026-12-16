@@ -44,4 +44,29 @@ try
 	if ($restored.F3062 -ne 19 -or $null -ne $restored.F3065 -or $restored.F253 -isnot [datetime]) { throw 'Journal round trip failed' }
 }
 finally { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+# Verify XF routing and archive handling without touching Storeman.
+. (Join-Path $src 'Get_Tax_Sms_Queue_Path.ps1')
+. (Join-Path $src 'Publish_Tax_Sms_File.ps1')
+. (Join-Path (Split-Path -Parent $src) 'Core\Write_Sms_File.ps1')
+$testOffice = Join-Path $env:TEMP ('tbs-tax-xf-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$folder = Join-Path $testOffice 'XF014901'
+	$null = New-Item -Path $folder -ItemType Directory -Force
+	$queue = Get_Tax_Sms_Queue_Path -OfficePath $testOffice -StoreNumber '14'
+	if ($queue -ne (Join-Path $folder 'Tax_Det_Load.sql')) { throw 'XF store padding failed' }
+	$backups = Join-Path $testOffice 'Backups'
+	if ((Publish_Tax_Sms_File -Path $queue -Content $result -BackupDirectory $backups) -ne 'Published') { throw 'SMS publish failed' }
+	if ([System.IO.File]::GetAttributes($queue) -band [System.IO.FileAttributes]::Archive) { throw 'SMS archive bit was not cleared' }
+	$rejected = $false
+	try { $null = Publish_Tax_Sms_File -Path $queue -Content ($result + 'different') -BackupDirectory $backups } catch { $rejected = $true }
+	if (-not $rejected) { throw 'Different pending file was overwritten' }
+	[System.IO.File]::SetAttributes($queue, [System.IO.FileAttributes]::Archive)
+	if ((Publish_Tax_Sms_File -Path $queue -Content $result -BackupDirectory $backups) -ne 'AlreadyPublished') { throw 'Idempotent SMS publish failed' }
+	if (-not ([System.IO.File]::GetAttributes($queue) -band [System.IO.FileAttributes]::Archive)) { throw 'Processed payload was rearmed on retry' }
+	if ((Publish_Tax_Sms_File -Path $queue -Content ($result + 'different') -BackupDirectory $backups) -ne 'Published') { throw 'Archived payload replacement failed' }
+	if ([System.IO.File]::GetAttributes($queue) -band [System.IO.FileAttributes]::Archive) { throw 'Replacement archive bit was not cleared' }
+	if (@(Get-ChildItem -LiteralPath $backups -Filter '*.sql').Count -ne 1) { throw 'Old queue payload not backed up' }
+}
+finally { Remove-Item -LiteralPath $testOffice -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment pure-function tests passed'

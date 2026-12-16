@@ -6,7 +6,7 @@ Server Tools > Tax Deployment Manager. Supports editing existing TAX_DET fields 
 
 - Verify actual TAX_DET schema, F253 type and native SMS parsing against a test store.
 - Validate Windows SYSTEM SQL permissions for local and remote lanes; the interactive connection is not proof of SYSTEM access.
-- Experimental Host mode supports direct SQL to explicitly selected active store servers with matching TER_TAB / Startup.ini identity and accessible master load files. Native SMS Host routing, LNK_TAB distribution and remote store lanes are not implemented; verify direct SQL and SMB permissions under SYSTEM.
+- Host mode defaults to native SMS file publication into existing Office/XF<store>901 folders (e.g. XF014901). The full Host master payload is sent with ADDRPL and the archive bit cleared; remote consumption is not verified. One-phase only: immediate or scheduled. Direct SQL remains an alternative for per-store original/custom follow-up. Native SMS delivery ordering, remote master load regeneration and remote lane propagation still require a live test.
 - File-only lane deployment deliberately disabled: stale activation files must not be processed after a restoration. Design and test expiry/ordering and acknowledgement using SMS.
 - Add cancellation, retry controls and standalone restoration from history; the current history is read-only.
 - Test failures at every SQL/file/journal commit boundary, including a process crash, SQL commit acknowledgement loss and master file replacement failure.
