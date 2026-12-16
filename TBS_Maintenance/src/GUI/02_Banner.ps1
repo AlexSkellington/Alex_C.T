@@ -196,7 +196,7 @@ $bannerTestBadge.AutoSize = $true
 $bannerTestBadge.Padding = New-Object System.Windows.Forms.Padding(6, 0, 6, 0)
 $bannerTestBadge.Visible = [bool]$script:IsTestEnvironment
 $toolTip.SetToolTip($bannerTestBadge, $(if ($script:StoremanKeyStale) { "KEY EXPIRED - " + $script:StoremanSourceReason + ". Using: $BasePath" } elseif ($script:IsTestEnvironment) { "TEST ENVIRONMENT - " + $script:StoremanSourceReason + ". Using: $BasePath" } else { "Production storeman share in use." }))
-$toolTip.SetToolTip($bannerDateLabel, "Where this console runs (from Startup.ini DBNAME: STORESQL = store server, HOSTSQL = host server, LANESQL = lane). Storeman source: " + $script:StoremanSource + " - " + $script:StoremanSourceReason)
+$toolTip.SetToolTip($bannerDateLabel, "Where this console runs (from Startup.ini DBNAME: STORESQL = store server (store 999 = legacy host), HOSTSQL = host server, LANESQL = lane). Storeman source: " + $script:StoremanSource + " - " + $script:StoremanSourceReason)
 $bannerStatusPanel.Controls.Add($bannerTestBadge)
 
 $bannerPanel.Controls.Add($bannerStatusPanel)

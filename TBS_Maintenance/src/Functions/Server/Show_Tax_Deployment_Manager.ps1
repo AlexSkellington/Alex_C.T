@@ -1,7 +1,6 @@
 # ===================================================================================================
 # FUNCTION: Show_Tax_Deployment_Manager
-# Opens a tax editor and schedules a persistent, SQL-only store deployment.
-# Host and SMS-file-only routes require integration testing before enabling.
+# Opens a tax editor in Host or Store mode; native SMS routing remains unvalidated.
 # ===================================================================================================
 
 function Show_Tax_Deployment_Manager
@@ -13,10 +12,12 @@ function Show_Tax_Deployment_Manager
 	try
 	{
 		$store = [string]$script:FunctionResults['StoreNumber']
-		if ($store -notmatch '^\d{3,4}$' -or $store -eq '999' -or $script:FunctionResults['Terminal'] -ne '901') { throw 'This draft supports store terminal 901 only; Host routing is not validated.' }
+		$role = Get_Tax_Server_Role -StoreNumber $store -Terminal $script:FunctionResults['Terminal'] -Database $script:FunctionResults['DBNAME']
+		if ($role -eq 'Unsupported') { throw 'Tax deployment requires a Host or Store Server on terminal 901.' }
+		$store = ([int]$store).ToString('000')
 		$cs = Normalize_Sql_ConnectionString -RawConnectionString $script:FunctionResults['ConnectionString']
 		$builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($cs)
-		if (-not $builder.IntegratedSecurity) { throw 'Windows authentication is required.' }
+		if (-not $builder.IntegratedSecurity -or $builder.InitialCatalog -ne $script:FunctionResults['DBNAME']) { throw 'Windows authentication and a matching database identity are required.' }
 		$conn = New-Object System.Data.SqlClient.SqlConnection($cs)
 		$conn.Open()
 		$data = Get_Tax_Deployment_Data -Connection $conn
@@ -25,7 +26,7 @@ function Show_Tax_Deployment_Manager
 		$root = Join-Path $script:ScriptsFolder 'Tax_Deployment'
 		$jobs = Join-Path $root 'Jobs'
 		$dialog = New-Object System.Windows.Forms.Form
-		$dialog.Text = "Tax Deployment Manager - Store $store"
+		$dialog.Text = "Tax Deployment Manager - $role mode ($store)"
 		$dialog.StartPosition = 'CenterScreen'
 		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 650)
 		$dialog.FormBorderStyle = 'FixedDialog'
@@ -86,7 +87,7 @@ function Show_Tax_Deployment_Manager
 		$endPicker.SetBounds(340, 415, 250, 30)
 		$dialog.Controls.Add($endPicker)
 		$lanes = New-Object System.Windows.Forms.CheckBox
-		$lanes.Text = 'Include selected SQL lanes'
+		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores (direct SQL)' } else { 'Include selected SQL lanes' }
 		$lanes.SetBounds(610, 375, 360, 30)
 		$dialog.Controls.Add($lanes)
 		$status = New-Object System.Windows.Forms.TextBox
@@ -202,8 +203,14 @@ function Show_Tax_Deployment_Manager
 		}
 		$load = Join-Path $script:OfficePath 'Load\Tax_Det_Load.sql'
 		$null = ConvertTo_Tax_Det_Load -Rows $data.Rows -Template ([System.IO.File]::ReadAllText($load, [System.Text.Encoding]::GetEncoding(1252)))
-		$targets = @([pscustomobject]@{ Name = "Store $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
-		if ($lanes.Checked)
+		$targets = @([pscustomobject]@{ Name = "$role $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
+		if ($lanes.Checked -and $role -eq 'Host')
+		{
+			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store)
+			if (-not $remoteTargets.Count) { return }
+			$targets += $remoteTargets
+		}
+		elseif ($lanes.Checked)
 		{
 			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane'
 			if (-not $selection -or -not $selection.Lanes) { return }
@@ -218,7 +225,7 @@ function Show_Tax_Deployment_Manager
 		}
 		$preview = @("Targets: $($targets.Name -join ', ')", "Activation: $($startUtc.ToLocalTime())", "Follow-up: $restoreMode $endUtc", '', 'Changes:')
 		foreach ($c in $changes) { $preview += "Tax $($c.Id) $($fields[$c.Field]): [$($c.Expected)] -> [$($c.Value)] (follow-up: [$($c.Later)])" }
-		$preview += '', 'SQL-only draft; file-only targets are not deployed.'
+		$preview += '', 'SQL-only draft; native Host routing, file-only targets and remote store lanes are not deployed.'
 		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
 
 		# Restrict SYSTEM worker inputs to administrators and SYSTEM.
