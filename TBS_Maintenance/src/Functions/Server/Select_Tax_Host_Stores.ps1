@@ -65,13 +65,13 @@ ORDER BY s.F1000;
 	}
 	if (-not $choices.Count) { throw 'No unambiguous active store-server mappings found. Check active store records.' }
 	$prompt = if ($SmsFile) { 'Select stores for native SMS outbound file deployment.' } else { 'Select stores for experimental direct SQL deployment.' }
-	$selected = @(Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt $prompt -Items @($choices.Keys | Sort-Object) -Width 550)
-	if (-not $selected.Count) { return }
+	# Cancel is a normal return, not a deployment error. Normalize checklist output first.
+	$selected = Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt $prompt -Items @($choices.Keys | Sort-Object) -Width 550
+	$nodes = @(Resolve_Tax_Host_Selection -Selection $selected -Choices $choices)
+	if ($nodes.Count -eq 0) { return }
 	$result = @()
-	foreach ($item in $selected)
+	foreach ($node in $nodes)
 	{
-		$node = $choices[$item]
-		if (-not $node) { throw 'Unknown store selection.' }
 		if ($SmsFile)
 		{
 			$queue = Get_Tax_Sms_Queue_Path -OfficePath $OfficePath -StoreNumber $node.Store

@@ -10,6 +10,17 @@ if ((Get_Tax_Server_Role '001' '901' 'HOSTSQL') -ne 'Host') { throw 'HOSTSQL rol
 if ((Get_Tax_Server_Role '001' '901' 'STORESQL') -ne 'Store') { throw 'Store role failed' }
 if ((Get_Tax_Server_Role '999' '001' 'LANESQL') -ne 'Unsupported') { throw 'Lane role guard failed' }
 if ((Get_Tax_Server_Role '999' '901' 'LANESQL') -ne 'Unsupported') { throw 'Invalid database guard failed' }
+# Regression: the store picker explicitly returns null on Cancel.
+. (Join-Path $src 'Resolve_Tax_Host_Selection.ps1')
+$testChoices = @{ '014 | Test | XF014901' = [pscustomobject]@{ Store = '014' }; '025 | Test | XF025901' = [pscustomobject]@{ Store = '025' } }
+if (@(Resolve_Tax_Host_Selection -Selection $null -Choices $testChoices).Count -ne 0) { throw 'Cancelled store picker produced a target' }
+if (@(Resolve_Tax_Host_Selection -Selection @($null) -Choices $testChoices).Count -ne 0) { throw 'Null array item produced a target' }
+if (@(Resolve_Tax_Host_Selection -Selection @() -Choices $testChoices).Count -ne 0) { throw 'Empty selection produced a target' }
+$selectedNodes = @(Resolve_Tax_Host_Selection -Selection @($null, '014 | Test | XF014901', '025 | Test | XF025901') -Choices $testChoices)
+if ($selectedNodes.Count -ne 2 -or $selectedNodes[0].Store -ne '014' -or $selectedNodes[1].Store -ne '025') { throw 'Valid store selection failed' }
+$rejected = $false
+try { $null = Resolve_Tax_Host_Selection -Selection 'unknown' -Choices $testChoices } catch { $rejected = $true }
+if (-not $rejected) { throw 'Unknown store selection was accepted' }
 $now = [datetime]::UtcNow
 $p = [pscustomobject]@{ StartUtc = $now.AddHours(1); EndUtc = $now.AddHours(2); RestoreMode = 'Original' }
 if ((Get_Tax_Deployment_Phase $p $now) -ne 'Wait') { throw 'Future plan must wait' }

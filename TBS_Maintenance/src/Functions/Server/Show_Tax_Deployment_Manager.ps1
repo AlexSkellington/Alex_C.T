@@ -191,6 +191,13 @@ function Show_Tax_Deployment_Manager
 				$ok.DialogResult = 'OK'
 				$ok.SetBounds(480, 305, 200, 32)
 				$follow.Controls.Add($ok)
+				# Escape and Cancel both abandon the follow-up without creating a plan.
+				$followCancel = New-Object System.Windows.Forms.Button
+				$followCancel.Text = 'Cancel'
+				$followCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+				$followCancel.SetBounds(350, 305, 120, 32)
+				$follow.CancelButton = $followCancel
+				$follow.Controls.Add($followCancel)
 				try
 				{
 					if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $follow }
@@ -216,7 +223,8 @@ function Show_Tax_Deployment_Manager
 		if ($lanes.Checked -and $role -eq 'Host')
 		{
 			$native = ($routeMode.SelectedIndex -eq 0)
-			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath)
+			# A cancelled store picker must exit before confirmation or task registration.
+			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath | Where-Object { $null -ne $_ })
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
 		}
@@ -291,6 +299,8 @@ function Show_Tax_Deployment_Manager
 	catch
 	{
 		Write_Log "Tax deployment: $($_.Exception.Message)" 'red'
+		# Log the script stack (not connection strings or SQL contents) for future diagnostics.
+		if ($_.ScriptStackTrace) { Write_Log "Tax deployment stack: $($_.ScriptStackTrace)" 'red' }
 		[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Tax Deployment Manager', 'OK', 'Warning')
 	}
 	finally
