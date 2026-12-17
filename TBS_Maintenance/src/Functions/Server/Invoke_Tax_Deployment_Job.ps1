@@ -53,6 +53,37 @@ function Invoke_Tax_Deployment_Job
 				# One-time jobs must never wait on an unused restoration date.
 				if ($plan.RestoreMode -eq 'None') { $plan.EndUtc = $null }
 
+				# A single quiet scheduler tick checks all jobs. Each journal controls its
+				# own probe cadence, deadline and effective phase independently.
+				if ($plan.PSObject.Properties['ProbeEnabled'])
+				{
+					$unverified = @(Get_Tax_Probe_Pending_Targets -Plan $plan -Phase $phase)
+					if ($unverified.Count)
+					{
+						$decision = Get_Tax_Probe_Decision -Plan $plan -Phase $phase
+						if ($decision -eq 'Wait') { continue }
+						if ($decision -eq 'Expired')
+						{
+							if ($plan.ProbeExhausted -and $hasFollowup -and $phase -eq 'Activate') { continue }
+							$plan.ProbeExhausted = $true
+							& $log "$($plan.Id) $phase : probe window ended with $($unverified.Count) unresolved destination(s)."
+							# Preserve temporary activation snapshots for the independent
+							# follow-up, even when some lanes missed activation.
+							if (-not $hasFollowup -or $phase -ne 'Activate') { $plan.Status = 'Attention' }
+							Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+							continue
+						}
+						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+						& $log "$($plan.Id) $phase : probe attempt $($plan.ProbeAttempts), $($unverified.Count) unresolved destination(s)."
+					}
+					elseif ($hasFollowup -and $phase -eq 'Activate')
+					{
+						# Every activation has finished or reached a conflict. Wait for
+						# the scheduled follow-up; do not rewrite the journal every minute.
+						continue
+					}
+				}
+
 				# Independent native store jobs freeze their own reviewed baseline. Generate
 				# and persist the effective phase once, before publishing any destination.
 				$independent = ($plan.PSObject.Properties['IndependentSms'] -and $plan.IndependentSms)
@@ -75,9 +106,13 @@ function Invoke_Tax_Deployment_Job
 					}
 				}
 				# Masters must succeed before their lanes; store-only jobs have no Host write.
+				$passPhase = $phase
 				foreach ($target in @($plan.Targets | Sort-Object @{ Expression = { if ($_.IsSource) { 0 } elseif ($_.LoadPath) { 1 } else { 2 } } }))
 				{
 					$phase = Get_Tax_Deployment_Phase -Plan $plan
+					# A phase boundary starts a fresh pass and retry window. Never publish
+					# an activation payload after a follow-up has become due.
+					if ($phase -ne $passPhase) { break }
 					if ($target.State -in @('Done', 'Skipped', 'Conflict', 'Queued')) { continue }
 					# Native Host delivery is a separate route, not a SQL success or fallback.
 					if ($target.PSObject.Properties['QueuePath'] -and $target.QueuePath)
@@ -367,6 +402,11 @@ function Invoke_Tax_Deployment_Job
 
 				# A conflict must not prevent other activated targets from being restored on time.
 				$finalPhase = Get_Tax_Deployment_Phase -Plan $plan
+				if ($finalPhase -ne $passPhase)
+				{
+					Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+					continue
+				}
 				if (-not $hasFollowup -or $finalPhase -ne 'Activate')
 				{
 					# Lanes blocked by a permanently conflicting master require manual attention.
@@ -390,6 +430,12 @@ function Invoke_Tax_Deployment_Job
 					{
 						$plan.Status = if (@($plan.Targets | Where-Object { $_.State -eq 'Conflict' }).Count) { 'Attention' } elseif (@($plan.Targets | Where-Object { $_.State -eq 'Queued' }).Count) { 'QueuedUnverified' } else { 'Completed' }
 					}
+				}
+				if ($plan.Status -eq 'Pending' -and $plan.PSObject.Properties['ProbeEnabled'] -and -not $plan.ProbeEnabled -and @(Get_Tax_Probe_Pending_Targets -Plan $plan -Phase $passPhase).Count)
+				{
+					$plan.ProbeExhausted = $true
+					if (-not $hasFollowup -or $passPhase -ne 'Activate') { $plan.Status = 'Attention' }
+					& $log "$($plan.Id) $passPhase : initial attempt ended; repeated probes disabled."
 				}
 				Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
 			}
