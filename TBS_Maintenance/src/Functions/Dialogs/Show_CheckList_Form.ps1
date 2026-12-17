@@ -25,7 +25,8 @@ function Show_CheckList_Form
 		[string]$Prompt = '',
 		[string[]]$Items = @(),
 		[int]$Width = 410,
-		[int]$Height = 400
+		[int]$Height = 400,
+		[string[]]$CheckedItems = @()
 	)
 	Add-Type -AssemblyName System.Windows.Forms
 	Add-Type -AssemblyName System.Drawing
@@ -48,7 +49,7 @@ function Show_CheckList_Form
 	$checkedListBox.Location = New-Object System.Drawing.Point(10, 40)
 	$checkedListBox.Size = New-Object System.Drawing.Size($Width, $Height)
 	$checkedListBox.CheckOnClick = $true
-	foreach ($item in $Items) { [void]$checkedListBox.Items.Add($item, $false) }
+	foreach ($item in $Items) { [void]$checkedListBox.Items.Add($item, ($item -in $CheckedItems)) }
 	$form.Controls.Add($checkedListBox)
 
 	# Two button rows, centred under the list
@@ -86,6 +87,7 @@ function Show_CheckList_Form
 		& $updateSelectAll
 	}
 
+	& $updateSelectAll
 	$btnSelectAll.Add_Click({ & $setAll $true })
 	$btnDeselectAll.Add_Click({ & $setAll $false })
 	# (ItemCheck fires before the state changes - MouseUp / KeyUp see the new state)

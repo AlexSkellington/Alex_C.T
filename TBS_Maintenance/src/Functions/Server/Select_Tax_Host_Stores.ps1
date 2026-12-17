@@ -9,7 +9,7 @@
 
 function Select_Tax_Host_Stores
 {
-	param ([string]$ConnectionString, [string]$HostStore, [switch]$SmsFile, [string]$OfficePath)
+	param ([string]$ConnectionString, [string]$HostStore, [switch]$SmsFile, [string]$OfficePath, [string[]]$SelectedStores = @())
 	$ErrorActionPreference = 'Stop'
 	$conn = New-Object System.Data.SqlClient.SqlConnection($ConnectionString)
 	$cmd = $null
@@ -66,7 +66,8 @@ ORDER BY s.F1000;
 	if (-not $choices.Count) { throw 'No unambiguous active store-server mappings found. Check active store records.' }
 	$prompt = if ($SmsFile) { 'Select stores for native SMS outbound file deployment.' } else { 'Select stores for experimental direct SQL deployment.' }
 	# Cancel is a normal return, not a deployment error. Normalize checklist output first.
-	$selected = Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt $prompt -Items @($choices.Keys | Sort-Object) -Width 550
+	$prechecked = @($choices.Keys | Where-Object { $choices[$_].Store -in $SelectedStores })
+	$selected = Show_CheckList_Form -Title 'Host mode - Select stores' -Prompt $prompt -Items @($choices.Keys | Sort-Object) -Width 550 -CheckedItems $prechecked
 	$nodes = @(Resolve_Tax_Host_Selection -Selection $selected -Choices $choices)
 	if ($nodes.Count -eq 0) { return }
 	$result = @()
