@@ -190,16 +190,16 @@ $OrganizeDesktopItemsItem.Add_Click({
 ############################################################################
 
 # --- Assembled layout: frequent actions on top, the rest grouped in submenus ---
-# Tax deployment draft: review and validate before production release.
+# Tax deployment is grouped immediately below Schedule.
 $TaxDeploymentItem = New-Object System.Windows.Forms.ToolStripMenuItem("Tax Deployment Manager")
 $TaxDeploymentItem.ToolTipText = "Review, schedule and restore TAX_DET changes."
 $TaxDeploymentItem.Add_Click({
 		$script:LastActivity = Get-Date
 		Show_Tax_Deployment_Manager
 	})
-[void]$ContextMenuServer.Items.Add($TaxDeploymentItem)
 [void]$ContextMenuServer.Items.Add($ServerDBMaintenanceItem)
 [void]$ContextMenuServer.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 [void]$ContextMenuServer.Items.Add($SubServerSchedule)
+[void]$ContextMenuServer.Items.Add($TaxDeploymentItem)
 [void]$ContextMenuServer.Items.Add($SubServerSystem)
 foreach ($sub in @($SubServerSchedule, $SubServerSystem)) { & $Style_SubMenu $sub }

@@ -93,7 +93,7 @@ function Show_Tax_Deployment_Manager
 		$routeMode = New-Object System.Windows.Forms.ComboBox
 		$routeMode.DropDownStyle = 'DropDownList'
 		if ($role -eq 'Host') { $routeMode.Items.AddRange(@('SMS XF folders (full Host load)', 'Direct SQL (per-store snapshot)')) }
-		else { $routeMode.Items.AddRange(@('Direct SQL (LANESQL)', 'Legacy System.ini (TAX1 Rate only)')) }
+		else { $routeMode.Items.AddRange(@('Direct SQL (LANESQL)', 'Legacy System.ini (sales/receiving tax)')) }
 		$routeMode.SelectedIndex = 0
 		$routeMode.SetBounds(610, 415, 360, 30)
 		$routeMode.Visible = $true
@@ -231,14 +231,15 @@ function Show_Tax_Deployment_Manager
 		}
 		elseif ($lanes.Checked -and $routeMode.SelectedIndex -eq 1)
 		{
-			# Legacy mode is deliberately explicit, and can only represent TAX1 Rate.
-			if ($changes.Count -ne 1 -or $changes[0].Id -ne '1' -or $changes[0].Field -ne 'F3062' -or -not $changes[0].Value -or ($restoreMode -eq 'Custom' -and -not $changes[0].Later)) { throw 'Legacy System.ini supports only a nonblank Tax 1 Rate change and follow-up.' }
+			# Validate all selected fields before choosing lanes or registering a job.
+			# Unknown SQL fields must not be silently dropped from legacy deployment.
+			foreach ($change in $changes) { $null = Get_Tax_Legacy_Field -Id $change.Id -Field $change.Field }
 			$terPath = Join-Path $script:OfficePath 'Load\Ter_Load.sql'
 			$legacy = @(Get_Tax_Legacy_Lanes -Text ([System.IO.File]::ReadAllText($terPath, [System.Text.Encoding]::Default)) -StoreNumber $store)
 			if (-not $legacy.Count) { throw 'No valid legacy lane mappings in Ter_Load.sql.' }
 			$choices = @{}
 			foreach ($node in $legacy) { $choices["$($node.Lane) | $($node.Machine)"] = $node }
-			$selected = Show_CheckList_Form -Title 'Legacy TAX1 - Select lanes' -Prompt 'Select lanes for System.ini Rate deployment.' -Items @($choices.Keys | Sort-Object)
+			$selected = Show_CheckList_Form -Title 'Legacy tax - Select lanes' -Prompt 'Select lanes for System.ini tax deployment.' -Items @($choices.Keys | Sort-Object)
 			$nodes = @(Resolve_Tax_Host_Selection -Selection $selected -Choices $choices)
 			if (-not $nodes.Count) { return }
 			foreach ($node in $nodes)
@@ -276,7 +277,7 @@ function Show_Tax_Deployment_Manager
 			$legacyTargets = @($targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath })
 			if ($legacyTargets.Count)
 			{
-				$preview += '', 'Legacy: local server SQL and master load are updated; selected lanes receive only [TAX1] Rate in System.ini. Each lane has its own original snapshot. The task runs as the current logged-on administrator, like the legacy BAT. No lane SQL update or XF file is sent.'
+				$preview += '', 'Legacy: local server SQL and master load are updated; selected lanes receive only the mapped TAX/RECTAX keys in System.ini; SQL NULL becomes an empty INI value. Each lane has its own original snapshot. The task runs as the current logged-on administrator, like the legacy BAT. No lane SQL update or XF file is sent.'
 				foreach ($t in $legacyTargets) { $preview += $t.IniPath }
 			}
 			else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
@@ -304,7 +305,7 @@ function Show_Tax_Deployment_Manager
 		}
 		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
 		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
+		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
 		{
 			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
 		}

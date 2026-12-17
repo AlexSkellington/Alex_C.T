@@ -103,15 +103,72 @@ INSERT INTO Ter_Load VALUES
 $legacy = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber '014')
 if ($legacy.Count -ne 2 -or $legacy[0].IniPath -ne '\\POS001\storeman\Office\System.ini') { throw 'Legacy TER mapping failed' }
 $ini = "[TAX1]`r`nRate=6.5`r`nByLine=1`r`n[TAX2]`r`nRate=9`r`n"
-$updated = Edit_Tax_Legacy_Ini -Text $ini -Set -Rate '7'
-if ($updated.Rate -ne '6.5' -or $updated.Text -cne $ini.Replace('Rate=6.5', 'Rate=7')) { throw 'Legacy TAX1 edit changed unrelated data' }
-$restored = Edit_Tax_Legacy_Ini -Text $updated.Text -Set -Rate $updated.Rate
+$updated = Edit_Tax_Legacy_Ini -Text $ini -Set -Value '7'
+if ($updated.Value -ne '6.5' -or $updated.Text -cne $ini.Replace('Rate=6.5', 'Rate=7')) { throw 'Legacy TAX1 edit changed unrelated data' }
+$restored = Edit_Tax_Legacy_Ini -Text $updated.Text -Set -Value $updated.Value
 if ($restored.Text -cne $ini) { throw 'Legacy TAX1 restoration failed' }
 $missing = $ini.Replace("Rate=6.5`r`n", '')
-$added = Edit_Tax_Legacy_Ini -Text $missing -Set -Rate '8'
-if ($null -ne $added.Rate -or (Edit_Tax_Legacy_Ini -Text $added.Text).Rate -ne '8') { throw 'Legacy missing Rate insertion failed' }
-if ((Edit_Tax_Legacy_Ini -Text $added.Text -Set -Rate $null).Text -cne $missing) { throw 'Legacy missing Rate restoration failed' }
+$added = Edit_Tax_Legacy_Ini -Text $missing -Set -Value '8'
+if ($null -ne $added.Value -or (Edit_Tax_Legacy_Ini -Text $added.Text).Value -ne '8') { throw 'Legacy missing Rate insertion failed' }
+if ((Edit_Tax_Legacy_Ini -Text $added.Text -Set -Value $null).Text -cne $missing) { throw 'Legacy missing Rate restoration failed' }
 $rejected = $false
-try { $null = Edit_Tax_Legacy_Ini -Text ($ini + '[TAX1]') -Set -Rate '8' } catch { $rejected = $true }
+try { $null = Edit_Tax_Legacy_Ini -Text ($ini + '[TAX1]') -Set -Value '8' } catch { $rejected = $true }
 if (-not $rejected) { throw 'Duplicate legacy section accepted' }
+# Verify the sales and receiving mappings from the supplied System.ini.
+. (Join-Path $src 'Get_Tax_Legacy_Field.ps1')
+$expectedKeys = @{ F3062='Rate'; F3063='Start'; F3064='Round'; F3066='VAT'; F3067='AddOn'; F3068='TlzTxb'; F3069='TlzTax' }
+foreach ($id in @(1,2,3,4,5,6,7,11,12,13,14,15,16))
+{
+	$section = if ($id -le 7) { 'TAX' + $id } else { 'RECTAX' + ($id - 10) }
+	foreach ($field in $expectedKeys.Keys)
+	{
+		$m = Get_Tax_Legacy_Field -Id ([string]$id) -Field $field
+		if ($m.Section -ne $section -or $m.Key -ne $expectedKeys[$field]) { throw 'Legacy field mapping failed' }
+	}
+}
+foreach ($field in @('F3061','F3065','F3070'))
+{
+	$rejected = $false
+	try { $null = Get_Tax_Legacy_Field -Id '1' -Field $field } catch { $rejected = $true }
+	if (-not $rejected) { throw 'Unverified legacy field accepted' }
+}
+$fixture = @'
+[SMS]
+Name=Test
+[TAX1]
+Rate=5
+VAT=0
+NonCyclicBreakPoint=7,11,12
+[TAX2]
+Rate=8.5
+Round=0.005
+[RECTAX1]
+Rate=5
+AddOn=
+[RECTAX2]
+VAT=
+Rate=
+[CLIENT]
+Rate=99
+'@
+$fixture = $fixture -replace '\r?\n', ([Environment]::NewLine)
+$changes = @(
+	@{ Id='1'; Field='F3062'; Value='6.5' },
+	@{ Id='2'; Field='F3064'; Value='0.01' },
+	@{ Id='11'; Field='F3067'; Value='2' },
+	@{ Id='12'; Field='F3062'; Value='0' }
+)
+$modified = $fixture
+$snapshot = @()
+foreach ($c in $changes)
+{
+	$m = Get_Tax_Legacy_Field -Id $c.Id -Field $c.Field
+	$r = Edit_Tax_Legacy_Ini -Text $modified -Section $m.Section -Key $m.Key -Set -Value $c.Value
+	$snapshot += [pscustomobject]@{ Section=$m.Section; Key=$m.Key; Original=$r.Value }
+	$modified = $r.Text
+	if ((Edit_Tax_Legacy_Ini -Text $modified -Section $m.Section -Key $m.Key).Value -cne $c.Value) { throw 'Multi-tax INI edit failed' }
+}
+if (-not $modified.Contains('NonCyclicBreakPoint=7,11,12') -or -not $modified.Contains('Rate=99')) { throw 'Unrelated INI values were modified' }
+foreach ($r in $snapshot) { $modified = (Edit_Tax_Legacy_Ini -Text $modified -Section $r.Section -Key $r.Key -Set -Value $r.Original).Text }
+if ($modified -cne $fixture) { throw 'Multi-tax original restoration failed' }
 Write-Host 'Tax deployment pure-function tests passed'
