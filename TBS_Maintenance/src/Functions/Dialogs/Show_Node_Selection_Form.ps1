@@ -29,7 +29,8 @@ function Show_Node_Selection_Form
 		[string[]]$ExcludedNodes,
 		[switch]$SingleLaneOnly,
 		# NEW: cap lane selection at 1 (optional)
-		[int]$LaneSelectionLimit = 0 # NEW: cap lane selection at N (0 = unlimited)
+		[int]$LaneSelectionLimit = 0, # NEW: cap lane selection at N (0 = unlimited)
+		[string[]]$SelectedLanes = @()
 	)
 
 	Add-Type -AssemblyName System.Windows.Forms
@@ -138,7 +139,7 @@ function Show_Node_Selection_Form
 				DisplayName = if ($laneNum) { "$laneMachine ($laneNum)" } else { $laneMachine }
 			}
 			$obj | Add-Member -MemberType ScriptMethod -Name ToString -Value { $this.DisplayName } -Force
-			$clbLanes.Items.Add($obj) | Out-Null
+			$clbLanes.Items.Add($obj, ($laneNum -in $SelectedLanes)) | Out-Null
 		}
 
 		# --- Enforce optional selection cap for lanes (single or N) ---

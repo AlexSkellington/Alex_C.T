@@ -5,6 +5,7 @@
 
 function Show_Tax_Deployment_Manager
 {
+	param ($EditSelection)
 	$ErrorActionPreference = 'Stop'
 	$conn = $null
 	$dialog = $null
@@ -50,8 +51,21 @@ function Show_Tax_Deployment_Manager
 		}
 		$root = Join-Path $script:ScriptsFolder 'Tax_Deployment'
 		$jobs = Join-Path $root 'Jobs'
+		$editing = ($null -ne $EditSelection)
+		$oldPlan = if ($editing) { $EditSelection.Plan } else { $null }
+		if ($editing -and $EditSelection.EditMode -eq 'FollowUp')
+		{
+			Show_Tax_Active_Followup_Editor -Selection $EditSelection -Root $root -Types $data.Types
+			return
+		}
+		if ($editing -and $oldPlan.PSObject.Properties['IndependentSms'] -and $oldPlan.IndependentSms)
+		{
+			# Keep the reviewed native baseline on an edit; live SQL supplies column types.
+			$data = [pscustomobject]@{ Rows=$oldPlan.IndependentSms.Rows; Types=$data.Types }
+		}
 		$dialog = New-Object System.Windows.Forms.Form
 		$dialog.Text = if ($legacyOnly) { "Tax Deployment Manager - Legacy Store ($store)" } else { "Tax Deployment Manager - $role mode ($store)" }
+		if ($editing) { $dialog.Text = 'Edit scheduled deployment - ' + $oldPlan.Id }
 		$dialog.StartPosition = 'CenterScreen'
 		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 650)
 		$dialog.FormBorderStyle = 'FixedDialog'
@@ -145,6 +159,38 @@ function Show_Tax_Deployment_Manager
 		# Both destinations are independent. For Host-only, explicitly tick Host
 		# and untick stores; unticking stores alone must not write the Host.
 		$dialog.Controls.Add($includeHost)
+		$priorStores = @()
+		$priorLanes = @()
+		if ($editing)
+		{
+			foreach ($change in $oldPlan.Changes)
+			{
+				$matching = @($grid.Rows | Where-Object { [string]$_.Cells[0].Value -eq [string]$change.Id })
+				if ($matching.Count -ne 1 -or -not $grid.Columns.Contains([string]$change.Field) -or $grid.Columns[[string]$change.Field].ReadOnly) { throw 'A saved tax field is no longer editable.' }
+				$matching[0].Cells[[string]$change.Field].Value = [string]$change.Value
+			}
+			$startPicker.Value = ([datetime]$oldPlan.StartUtc).ToLocalTime()
+			if ($oldPlan.EndUtc)
+			{
+				$endPicker.Value = ([datetime]$oldPlan.EndUtc).ToLocalTime()
+				$mode.SelectedIndex = if ($startPicker.Value -gt (Get-Date)) { 3 } else { 2 }
+				$restore.SelectedIndex = if ($oldPlan.RestoreMode -eq 'Custom') { 1 } else { 0 }
+			}
+			else { $mode.SelectedIndex = if ($startPicker.Value -gt (Get-Date)) { 1 } else { 0 } }
+			$remote = @($oldPlan.Targets | Where-Object { -not $_.IsSource })
+			$lanes.Checked = ($remote.Count -gt 0)
+			if ($role -eq 'Host')
+			{
+				$includeHost.Checked = (@($oldPlan.Targets | Where-Object { $_.IsSource }).Count -gt 0)
+				$priorStores = @($remote | ForEach-Object { [string]$_.Store })
+				if ($remote.Count -and -not @($remote | Where-Object { $_.QueuePath }).Count) { $routeMode.SelectedIndex = 1 }
+			}
+			else
+			{
+				$priorLanes = @($remote | ForEach-Object { if ($_.Lane) { [string]$_.Lane } elseif ($_.Name -match '(\d{3})$') { $Matches[1] } })
+				if (-not $legacyOnly -and @($remote | Where-Object { $_.IniPath }).Count) { $routeMode.SelectedIndex = 1 }
+			}
+		}
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
 		$status.ReadOnly = $true
@@ -175,6 +221,12 @@ function Show_Tax_Deployment_Manager
 		$refreshButton.SetBounds(16, 600, 155, 34)
 		$refreshButton.Add_Click({ & $refresh })
 		$dialog.Controls.Add($refreshButton)
+		$editButton = New-Object System.Windows.Forms.Button
+		$editButton.Text = 'Edit scheduled deployment'
+		$editButton.SetBounds(182, 600, 245, 34)
+		$editButton.DialogResult = 'Retry'
+		$editButton.Visible = -not $editing
+		$dialog.Controls.Add($editButton)
 		$cancel = New-Object System.Windows.Forms.Button
 		$cancel.Text = 'Close'
 		$cancel.DialogResult = 'Cancel'
@@ -182,7 +234,7 @@ function Show_Tax_Deployment_Manager
 		$dialog.CancelButton = $cancel
 		$dialog.Controls.Add($cancel)
 		$submit = New-Object System.Windows.Forms.Button
-		$submit.Text = 'Review deployment'
+		$submit.Text = if ($editing) { 'Review changes' } else { 'Review deployment' }
 		$submit.DialogResult = 'OK'
 		$submit.SetBounds(628, 600, 186, 34)
 		$dialog.Controls.Add($submit)
@@ -194,7 +246,14 @@ function Show_Tax_Deployment_Manager
 		$mode.Add_SelectedIndexChanged({ & $sync })
 		& $sync
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $dialog }
-		if ($dialog.ShowDialog() -ne 'OK') { return }
+		$dialogResult = $dialog.ShowDialog()
+		if ($dialogResult -eq 'Retry' -and -not $editing)
+		{
+			$selectedEdit = Select_Tax_Deployment_Edit -Jobs $jobs
+			if ($selectedEdit) { Show_Tax_Deployment_Manager -EditSelection $selectedEdit }
+			return
+		}
+		if ($dialogResult -ne 'OK') { return }
 		[void]$grid.EndEdit()
 		if ($role -eq 'Host' -and -not $lanes.Checked -and -not $includeHost.Checked)
 		{
@@ -236,7 +295,13 @@ function Show_Tax_Deployment_Manager
 				$fg.AutoSizeColumnsMode = 'Fill'
 				foreach ($name in @('Tax ID', 'Field', 'Activation', 'Follow-up')) { [void]$fg.Columns.Add($name, $name) }
 				foreach ($i in 0..2) { $fg.Columns[$i].ReadOnly = $true }
-				foreach ($c in $changes) { [void]$fg.Rows.Add([object[]]@($c.Id, $fields[$c.Field], $c.Value, $c.Expected)) }
+				foreach ($c in $changes)
+				{
+					$previous = @()
+					if ($editing -and $oldPlan.RestoreMode -eq 'Custom') { $previous = @($oldPlan.Changes | Where-Object { $_.Id -eq $c.Id -and $_.Field -eq $c.Field }) }
+					$laterValue = if ($previous.Count -eq 1) { $previous[0].Later } else { $c.Expected }
+					[void]$fg.Rows.Add([object[]]@($c.Id, $fields[$c.Field], $c.Value, $laterValue))
+				}
 				$follow.Controls.Add($fg)
 				$ok = New-Object System.Windows.Forms.Button
 				$ok.Text = 'Use follow-up values'
@@ -287,7 +352,7 @@ function Show_Tax_Deployment_Manager
 		{
 			$native = ($routeMode.SelectedIndex -eq 0)
 			# A cancelled store picker must exit before confirmation or task registration.
-			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath | Where-Object { $null -ne $_ })
+			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath -SelectedStores $priorStores | Where-Object { $null -ne $_ })
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
 			if (-not $includeHost.Checked)
@@ -315,7 +380,8 @@ function Show_Tax_Deployment_Manager
 			if (-not $legacy.Count) { throw 'No valid legacy lane mappings in Ter_Load.sql.' }
 			$choices = @{}
 			foreach ($node in $legacy) { $choices["$($node.Lane) | $($node.Machine)"] = $node }
-			$selected = Show_CheckList_Form -Title 'Legacy tax - Select lanes' -Prompt 'Select lanes for System.ini tax deployment.' -Items @($choices.Keys | Sort-Object)
+			$prechecked = @($choices.Keys | Where-Object { $choices[$_].Lane -in $priorLanes })
+			$selected = Show_CheckList_Form -Title 'Legacy tax - Select lanes' -Prompt 'Select lanes for System.ini tax deployment.' -Items @($choices.Keys | Sort-Object) -CheckedItems $prechecked
 			$nodes = @(Resolve_Tax_Host_Selection -Selection $selected -Choices $choices)
 			if (-not $nodes.Count) { return }
 			foreach ($node in $nodes)
@@ -325,7 +391,7 @@ function Show_Tax_Deployment_Manager
 		}
 		elseif ($lanes.Checked)
 		{
-			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane'
+			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane' -SelectedLanes $priorLanes
 			if (-not $selection -or -not $selection.Lanes) { return }
 			foreach ($lane in $selection.Lanes)
 			{
@@ -343,6 +409,7 @@ function Show_Tax_Deployment_Manager
 			foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File))
 			{
 				$existing = Import-Clixml -LiteralPath $job.FullName
+				if ($editing -and $job.FullName -ieq $EditSelection.Path) { continue }
 				$reason = Get_Tax_Deployment_Conflict -Targets $targets -Existing $existing -Role $role
 				if ($reason)
 				{
@@ -408,8 +475,14 @@ function Show_Tax_Deployment_Manager
 		foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File))
 		{
 			$p = Import-Clixml -LiteralPath $job.FullName
+			if ($editing -and $job.FullName -ieq $EditSelection.Path) { continue }
 			$reason = Get_Tax_Deployment_Conflict -Targets $targets -Existing $p -Role $role
 			if ($reason) { throw $reason }
+		}
+		# Recheck the journal before changing worker or task configuration.
+		if ($editing)
+		{
+			if ((Get-FileHash -LiteralPath $EditSelection.Path -Algorithm SHA256).Hash -ne $EditSelection.Hash -or (Get_Tax_Deployment_Edit_Mode -Plan (Import-Clixml -LiteralPath $EditSelection.Path)) -ne 'Full') { throw 'Deployment changed while editing. Reopen it; no edits were saved.' }
 		}
 		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
 		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
@@ -436,12 +509,18 @@ function Show_Tax_Deployment_Manager
 		{
 			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
 		}
-		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms }
-		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
+		$jobId = if ($editing) { $oldPlan.Id } else { [guid]::NewGuid().ToString('N') }
+		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms }
+		if ($editing)
+		{
+			Save_Tax_Deployment_Edit -Path $EditSelection.Path -ExpectedHash $EditSelection.Hash -Plan $plan -EditMode Full -Root $root
+		}
+		else { Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan }
 		$lock.Dispose()
 		$lock = $null
 		Start-ScheduledTask -TaskName $taskName
-		Write_Log "Tax deployment $($plan.Id) queued. Review history for verified results." 'green'
+		$verb = if ($editing) { 'updated' } else { 'queued' }
+		Write_Log "Tax deployment $($plan.Id) $verb. Review history for verified results." 'green'
 	}
 	catch
 	{
