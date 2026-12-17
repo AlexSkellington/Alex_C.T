@@ -5,6 +5,21 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v2.8.2  -  2026-12-17
+#  Tax Deployment Manager
+# ===================================================================================================
+#
+#  [NEW]  Server Tools > Tax Deployment Manager (below Schedule): edit existing TAX_DET fields,
+#         deploy now or later, and optionally restore original or apply custom follow-up values.
+#  [NEW]  Host mode: native ADDRPL XF file deployment or direct SQL per-store updates.
+#         Clears and verifies the archive bit on each newly published destination file.
+#  [NEW]  Store mode: direct lane SQL or legacy System.ini edits for mapped sales and receiving
+#         tax fields, with individual lane snapshots, backups, verification and follow-up dates.
+#  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
+#  [NOTE] Native SMS publication does not verify remote consumption. Legacy INI tasks require
+#         the scheduling administrator to remain logged on. Validate on a test store first.
+
+# ===================================================================================================
 #  v2.8.1  -  2026-12-07
 #  Ping works again
 # ===================================================================================================

@@ -124,7 +124,7 @@ function Invoke_Tax_Deployment_Job
 					try
 					{
 						Invoke_Tax_Legacy_Lane -Plan $plan -Target $target -Phase $phase -JobPath $jobFile.FullName -Root $Root
-						& $log ($plan.Id + ' ' + $target.Name + ' ' + $phase + ': System.ini Rate verified.')
+						& $log ($plan.Id + ' ' + $target.Name + ' ' + $phase + ': System.ini tax fields verified.')
 					}
 					catch
 					{
