@@ -376,4 +376,116 @@ try
 	if (@(Get-ChildItem -Path (Join-Path $root 'Backups') -Filter '*.xml' -Recurse -File).Count -ne 2) { throw 'Cancellation audit backup missing' }
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+# Repeated probes: deterministic cadence, expiration, optional single attempt and fresh follow-up.
+. (Join-Path $src 'New_Tax_Probe_Policy.ps1')
+. (Join-Path $src 'Get_Tax_Probe_Decision.ps1')
+. (Join-Path $src 'Get_Tax_Probe_Pending_Targets.ps1')
+. (Join-Path $src 'Reset_Tax_Probe_Window.ps1')
+. (Join-Path $src 'New_Tax_Hidden_Launcher.ps1')
+$now = [datetime]::UtcNow
+$policy = New_Tax_Probe_Policy
+if (-not $policy.ProbeEnabled -or $policy.ProbeIntervalMinutes -ne 5 -or $policy.ProbeDurationMinutes -ne 360) { throw 'Default probe policy is not 5 minutes / 6 hours' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now) -ne 'Run' -or $policy.ProbeAttempts -ne 1) { throw 'First probe missing' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now.AddMinutes(4)) -ne 'Wait') { throw 'Probe ran before cadence' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now.AddMinutes(5)) -ne 'Run' -or $policy.ProbeAttempts -ne 2) { throw 'Second probe missing' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now.AddHours(6)) -ne 'Run') { throw 'Final eligible probe missing' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now.AddHours(6).AddSeconds(1)) -ne 'Expired') { throw 'Probe window did not expire' }
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Original -NowUtc $now.AddHours(7)) -ne 'Run' -or $policy.ProbeAttempts -ne 1) { throw 'Follow-up did not receive a fresh probe window' }
+$policy = New_Tax_Probe_Policy -Enabled $false
+if ((Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now) -ne 'Run' -or (Get_Tax_Probe_Decision -Plan $policy -Phase Activate -NowUtc $now.AddMinutes(5)) -ne 'Expired') { throw 'Disabled probes did not permit exactly one attempt' }
+$rejected = $false
+try { $null = New_Tax_Probe_Policy -IntervalMinutes 60 -DurationHours 0.25 } catch { $rejected = $true }
+if (-not $rejected) { throw 'Invalid cadence accepted' }
+$probeTargets = [pscustomobject]@{Targets=@([pscustomobject]@{State='Pending'},[pscustomobject]@{State='Activated'},[pscustomobject]@{State='ActivationQueued'},[pscustomobject]@{State='Conflict'},[pscustomobject]@{State='Done'})}
+if (@(Get_Tax_Probe_Pending_Targets -Plan $probeTargets -Phase Activate).Count -ne 1 -or @(Get_Tax_Probe_Pending_Targets -Plan $probeTargets -Phase Original).Count -ne 3) { throw 'Probe destination filtering failed' }
+
+# Real worker with a temporarily unavailable legacy source: no early retry, then recovery.
+$root = Join-Path $env:TEMP ('tbs-tax-probe-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	$iniPath = Join-Path $root 'System.ini'
+	$encoding = [System.Text.Encoding]::GetEncoding(28591)
+	$jobPath = Join-Path $root 'Jobs\probe.xml'
+	$target = [pscustomobject]@{ Name='Legacy local'; Store='014'; IsSource=$true; ConnectionString=''; LoadPath=''; LocalIni=$true; OfficePath=$root; IniPath=$iniPath; Lane='901'; State='Pending'; Original=@(); LastError='' }
+	$plan = [pscustomobject]@{ Id='probe'; StartUtc=[datetime]::UtcNow.AddMinutes(-1); EndUtc=$null; RestoreMode='None'; Status='Pending'; Targets=@($target); Changes=@([pscustomobject]@{Id='1';Field='F3062';Expected='5';Value='6';Later=$null}); SmsPayload=''; SmsPayloadPhase=''; SmsActivationPayload=''; ProbeEnabled=$true; ProbeIntervalMinutes=5; ProbeDurationMinutes=360 }
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Status -ne 'Pending' -or $plan.ProbeAttempts -ne 1 -or -not $plan.Targets[0].LastError) { throw 'Unavailable legacy destination not retained for retry' }
+	[System.IO.File]::WriteAllBytes($iniPath, $encoding.GetBytes($fixture))
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.ProbeAttempts -ne 1 -or (Get_Tax_Legacy_Data -Text ($encoding.GetString([System.IO.File]::ReadAllBytes($iniPath)))).Rows[0].F3062 -ne '5') { throw 'Worker retried before cadence' }
+	$plan.ProbeNextUtc = [datetime]::UtcNow.AddSeconds(-1)
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Status -ne 'Completed' -or $plan.ProbeAttempts -ne 2 -or (Get_Tax_Legacy_Data -Text ($encoding.GetString([System.IO.File]::ReadAllBytes($iniPath)))).Rows[0].F3062 -ne '6') { throw 'Returning legacy destination was not updated and verified' }
+	$hash = (Get-FileHash -LiteralPath $iniPath).Hash
+	Invoke_Tax_Deployment_Job -Root $root
+	if ((Get-FileHash -LiteralPath $iniPath).Hash -ne $hash) { throw 'Verified destination was rewritten' }
+
+	# An expired one-time job stops, retains the error and can be explicitly retried.
+	$plan.Status = 'Pending'
+	$plan.Targets[0].State = 'Pending'
+	$plan.Targets[0].Original = @()
+	$plan.Targets[0].LastError = 'Offline'
+	$plan.ProbeDeadlineUtc = [datetime]::UtcNow.AddSeconds(-1)
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Status -ne 'Attention' -or -not $plan.ProbeExhausted -or $plan.Targets[0].LastError -ne 'Offline') { throw 'Expired probe did not stop safely' }
+	if (-not (Reset_Tax_Probe_Window -Plan $plan) -or $plan.Status -ne 'Pending' -or $plan.ProbeExhausted -or $plan.ProbeAttempts -ne 0) { throw 'Explicit probe retry did not reset window' }
+	$plan.Targets[0].State = 'Conflict'
+	if (Reset_Tax_Probe_Window -Plan $plan) { throw 'Manual retry bypassed conflict protection' }
+
+	# Test actual windowless launcher with a harmless child, not a registered production task.
+	$launcher = New_Tax_Hidden_Launcher -Root $root
+	$child = Join-Path $root 'Hidden_Test.ps1'
+	$sentinel = Join-Path $root 'Hidden_Test.ok'
+	[System.IO.File]::WriteAllText($child, "[System.IO.File]::WriteAllText((Join-Path " + '$PSScriptRoot' + " 'Hidden_Test.ok'), 'ok'); exit 23", [System.Text.Encoding]::ASCII)
+	$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+	$power = Join-Path $PSHOME 'powershell.exe'
+	$process = Start-Process -FilePath $wscript -ArgumentList ('//B //Nologo "' + $launcher + '" "' + $power + '" "' + $child + '"') -Wait -PassThru
+	try
+	{
+		if ($process.ExitCode -ne 23 -or -not [System.IO.File]::Exists($sentinel)) { throw 'Hidden launcher failed to run child and return its exit code' }
+	}
+	finally { $process.Dispose() }
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Native follow-up must preempt the activation cadence, even with an unavailable target.
+$root = Join-Path $env:TEMP ('tbs-tax-probe-phase-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	$folderA = Join-Path $root 'XF014901'
+	$folderB = Join-Path $root 'XF025901'
+	$null = New-Item -Path $folderA -ItemType Directory
+	$targets = @(
+		[pscustomobject]@{Name='Store 014';Store='014';IsSource=$false;ConnectionString='';LoadPath='';QueuePath=(Join-Path $folderA 'Tax_Det_Load.sql');State='Pending';Original=@();LastError=''},
+		[pscustomobject]@{Name='Store 025';Store='025';IsSource=$false;ConnectionString='';LoadPath='';QueuePath=(Join-Path $folderB 'Tax_Det_Load.sql');State='Pending';Original=@();LastError=''}
+	)
+	$plan = [pscustomobject]@{ Id='probephase'; StartUtc=[datetime]::UtcNow.AddMinutes(-1); EndUtc=[datetime]::UtcNow.AddHours(1); RestoreMode='Original'; Status='Pending'; Targets=$targets; Changes=@(); IndependentSms=$snapA; SmsPayload=''; SmsPayloadPhase=''; SmsActivationPayload=''; ProbeEnabled=$true; ProbeIntervalMinutes=5; ProbeDurationMinutes=360 }
+	$path = Join-Path $root 'Jobs\phase.xml'
+	Save_Tax_Deployment_State -Path $path -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $path
+	if ($plan.Targets[0].State -ne 'ActivationQueued' -or $plan.Targets[1].State -ne 'Pending' -or $plan.ProbeAttempts -ne 1) { throw 'Native partial activation probe failed' }
+	# Simulate the follow-up becoming due before the next activation probe.
+	$plan.EndUtc = [datetime]::UtcNow.AddSeconds(-1)
+	$plan.ProbeNextUtc = [datetime]::UtcNow.AddHours(1)
+	$null = New-Item -Path $folderB -ItemType Directory
+	Save_Tax_Deployment_State -Path $path -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $path
+	if ($plan.Status -ne 'QueuedUnverified' -or $plan.ProbePhase -ne 'Original' -or $plan.ProbeAttempts -ne 1) { throw 'Follow-up did not preempt activation probe window' }
+	foreach ($target in $plan.Targets)
+	{
+		if (-not ([System.IO.File]::ReadAllText($target.QueuePath).Contains("'Tax 1',17,")) -or ([System.IO.File]::GetAttributes($target.QueuePath) -band [System.IO.FileAttributes]::Archive)) { throw 'Follow-up payload or archive attribute failed' }
+	}
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment tests passed'

@@ -35,28 +35,7 @@ function Register_Tax_Deployment_Worker
 	# A GUI-subsystem launcher creates PowerShell with window style 0 from the
 	# outset. -WindowStyle Hidden alone can briefly flash an interactive console.
 	# Keep the scheduled task visible in Task Scheduler for administration.
-	$launcherPath = Join-Path $Root 'Tax_Deployment_Hidden.vbs'
-	$launcher = @'
-Option Explicit
-Dim shell, command, exitCode
-If WScript.Arguments.Count <> 2 Then WScript.Quit 87
-Set shell = CreateObject("WScript.Shell")
-command = Chr(34) & WScript.Arguments(0) & Chr(34) & " -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " & Chr(34) & WScript.Arguments(1) & Chr(34)
-exitCode = shell.Run(command, 0, True)
-WScript.Quit exitCode
-'@
-	$launcherStage = $launcherPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-	$launcherSwap = $launcherStage + '.bak'
-	try
-	{
-		[System.IO.File]::WriteAllText($launcherStage, $launcher, [System.Text.Encoding]::ASCII)
-		if ([System.IO.File]::Exists($launcherPath)) { [System.IO.File]::Replace($launcherStage, $launcherPath, $launcherSwap) }
-		else { [System.IO.File]::Move($launcherStage, $launcherPath) }
-	}
-	finally
-	{
-		foreach ($file in @($launcherStage,$launcherSwap)) { if ([System.IO.File]::Exists($file)) { [System.IO.File]::Delete($file) } }
-	}
+	$launcherPath = New_Tax_Hidden_Launcher -Root $Root
 	$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 	$powershell = Join-Path $PSHOME 'powershell.exe'
 	if (-not [System.IO.File]::Exists($wscript) -or -not [System.IO.File]::Exists($powershell)) { throw 'The hidden Windows Script Host launcher or PowerShell is unavailable.' }
