@@ -1,6 +1,6 @@
 # Tax Deployment Manager (draft, not for production)
  
-Server Tools > Tax Deployment Manager. Supports editing existing TAX_DET fields on a store server or Host (HOSTSQL or legacy store 999 / STORESQL), immediate or scheduled activation, and optional original/custom follow-up. State, worker, backups and logs live under Scripts/Tax_Deployment. One pending plan at a time. A SYSTEM task checks every minute. The original snapshot is per target, captured at activation. SQL targets are verified after update; master load template is preserved.
+Server Tools > Schedule > Tax Deployment Manager. Supports editing existing TAX_DET fields on a store server or Host (HOSTSQL or legacy store 999 / STORESQL), immediate or scheduled activation, and optional original/custom follow-up. State, worker, backups and logs live under Scripts/Tax_Deployment. One pending plan at a time. A SYSTEM task checks every minute. The original snapshot is per target, captured at activation. SQL targets are verified after update; master load template is preserved.
 
 ## Release blockers
 
@@ -18,3 +18,5 @@ Server Tools > Tax Deployment Manager. Supports editing existing TAX_DET fields 
 Store Server mode offers Legacy System.ini (sales/receiving tax) as an explicit alternative to LANESQL. It uses local Ter_Load.sql to resolve selected lane UNC paths, edits selected mapped keys in TAX1..7 and RECTAX1..6, snapshots each lane's original values at activation, and supports original/custom follow-up. Local server SQL and master load still update first. The legacy plan uses the current interactive administrator (no password, no execution while logged off), with minute retries and logon catch-up rather than the BAT's hourly 24-hour reassertion. Other modes retain SYSTEM. No lane SQL write or XF publication is performed. Verify actual TER layout, SMB access, System.ini read-back and SMS runtime reload behavior on a test lane.
 
 Legacy field mapping: F3062 Rate, F3063 Start, F3064 Round, F3066 VAT, F3067 AddOn, F3068 TlzTxb, F3069 TlzTax. Sales IDs 1..7 map to TAX1..7; receiving IDs 11..16 map to RECTAX1..6 based on the supplied examples. Description, ByLine and Exempt TLZ are SQL-only until an INI equivalent is verified. Unmapped selections are rejected before scheduling. Existing blank values remain distinct from missing keys. Unrelated tax-table breakpoint settings are preserved.
+
+On a Store Server where SQL specifically reports missing dbo.TAX_DET (208), the manager uses existing local System.ini tax sections for its preview and updates that local INI plus any selected lane INIs. No tax table or master tax load is required in this mode. Other SQL failures still stop rather than silently changing routes. Existing SQL and Host behavior are unchanged.
