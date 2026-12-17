@@ -1,7 +1,10 @@
 # Pure-function smoke tests; no SQL connection, scheduled task or store path is used.
 $ErrorActionPreference = 'Stop'
 $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\Functions\Server'
+. (Join-Path $src 'Test_Tax_Deployment_Followup.ps1')
 . (Join-Path $src 'Get_Tax_Deployment_Phase.ps1')
+. (Join-Path $src 'New_Tax_Deployment_Schedule.ps1')
+. (Join-Path $src 'Get_Tax_Deployment_Preview.ps1')
 . (Join-Path $src 'ConvertTo_Tax_Det_Load.ps1')
 . (Join-Path $src 'Save_Tax_Deployment_State.ps1')
 . (Join-Path $src 'Get_Tax_Server_Role.ps1')
@@ -298,4 +301,79 @@ try
 	if ($updated.Status -ne 'Completed' -or $updated.EndUtc -or $updated.Targets[0].State -ne 'Done') { throw 'Remove follow-up failed' }
 }
 finally { Remove-Item -LiteralPath $editRoot -Recurse -Force -ErrorAction SilentlyContinue }
+# Exercise every GUI schedule option, including deliberately populated disabled controls.
+$now = [datetime]::UtcNow
+foreach ($mode in 0..3)
+{
+	foreach ($followChoice in 0..1)
+	{
+		$schedule = New_Tax_Deployment_Schedule -Mode $mode -Start $now.AddHours(1) -End $now.AddHours(2) -FollowupMode $followChoice -NowUtc $now
+		if (($mode -in @(0,2)) -and $schedule.StartUtc -ne $now) { throw 'Immediate activation time was not honored' }
+		if (($mode -in @(1,3)) -and $schedule.StartUtc -ne $now.AddHours(1)) { throw 'Scheduled activation time was not honored' }
+		$summary = (Get_Tax_Deployment_Preview -Schedule $schedule -Targets @([pscustomobject]@{Name='Test'}) -Changes @([pscustomobject]@{Id='1';Field='F3062';Expected='17';Value='18';Later='16'}) -Fields @{F3062='Rate'}) -join ' '
+		if ($mode -lt 2)
+		{
+			if ($schedule.RestoreMode -ne 'None' -or $null -ne $schedule.EndUtc -or (Test_Tax_Deployment_Followup $schedule)) { throw 'One-time schedule contains a follow-up' }
+			if ($summary -notmatch 'no follow-up scheduled' -or $summary -match 'follow-up:|restore original|\[16\]') { throw 'One-time preview incorrectly displays follow-up values' }
+			if ((Get_Tax_Deployment_Phase $schedule $now.AddDays(3)) -ne 'Activate') { throw 'One-time job changes phase after disabled end date' }
+		}
+		else
+		{
+			$expected = if ($followChoice -eq 0) { 'Original' } else { 'Custom' }
+			if ($schedule.RestoreMode -ne $expected -or $schedule.EndUtc -ne $now.AddHours(2) -or (Get_Tax_Deployment_Phase $schedule $now.AddHours(3)) -ne $expected) { throw 'Follow-up schedule failed' }
+		}
+	}
+}
+# The real worker must complete a legacy one-time deployment, with no later restoration.
+$root = Join-Path $env:TEMP ('tbs-tax-once-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	$iniPath = Join-Path $root 'System.ini'
+	$encoding = [System.Text.Encoding]::GetEncoding(28591)
+	[System.IO.File]::WriteAllBytes($iniPath, $encoding.GetBytes($fixture))
+	$jobPath = Join-Path $root 'Jobs\once.xml'
+	$target = [pscustomobject]@{ Name='Legacy local'; Store='014'; IsSource=$true; ConnectionString=''; LoadPath=''; LocalIni=$true; OfficePath=$root; IniPath=$iniPath; Lane='901'; State='Pending'; Original=@(); LastError='' }
+	$plan = [pscustomobject]@{ Id='once'; StartUtc=[datetime]::UtcNow.AddMinutes(-1); EndUtc=[datetime]::UtcNow.AddDays(1); RestoreMode='None'; Status='Pending'; Targets=@($target); Changes=@([pscustomobject]@{Id='1';Field='F3062';Expected='5';Value='6';Later=$null}); SmsPayload=''; SmsPayloadPhase=''; SmsActivationPayload='' }
+	# Deliberately simulate a stale end date in an older one-time job.
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Status -ne 'Completed' -or $plan.Targets[0].State -ne 'Done' -or $null -ne $plan.EndUtc) { throw ('One-time legacy job did not finish: ' + $plan.Targets[0].LastError) }
+	$hash = (Get-FileHash -LiteralPath $iniPath).Hash
+	Invoke_Tax_Deployment_Job -Root $root
+	if ((Get-FileHash -LiteralPath $iniPath).Hash -ne $hash -or (Get_Tax_Legacy_Data -Text ($encoding.GetString([System.IO.File]::ReadAllBytes($iniPath)))).Rows[0].F3062 -ne '6') { throw 'One-time legacy job repeated or restored' }
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Stop/cancel retains the original journal, releases the reservation and protects restorations.
+. (Join-Path $src 'Get_Tax_Deployment_Stop_Mode.ps1')
+$root = Join-Path $env:TEMP ('tbs-tax-stop-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	$path = Join-Path $root 'Jobs\cancel.xml'
+	$target = [pscustomobject]@{Store='014';State='Pending';Original=@();IsSource=$true}
+	$plan = [pscustomobject]@{Id='cancel';Status='Pending';StartUtc=$now.AddHours(1);EndUtc=$now.AddHours(2);RestoreMode='Original';Targets=@($target);SmsPayload='';SmsActivationPayload='';SmsPayloadPhase=''}
+	Save_Tax_Deployment_State -Path $path -State $plan
+	if ((Get_Tax_Deployment_Stop_Mode $plan) -ne 'Cancel') { throw 'Untouched plan cannot be cancelled' }
+	$plan.Status = 'Cancelled'
+	Save_Tax_Deployment_Edit -Path $path -ExpectedHash (Get-FileHash -LiteralPath $path).Hash -Plan $plan -EditMode Cancel -Root $root
+	if ((Import-Clixml -LiteralPath $path).Status -ne 'Cancelled' -or (Get_Tax_Deployment_Conflict -Targets @($target) -Existing $plan -Role Store)) { throw 'Cancelled plan still reserves store' }
+	$plan.Status = 'Pending'
+	$target.State = 'Activated'
+	if ((Get_Tax_Deployment_Stop_Mode $plan) -ne 'Blocked') { throw 'Active restoration can be abandoned' }
+	$plan.RestoreMode = 'None'
+	$plan.EndUtc = $null
+	$target.State = 'Captured'
+	$target.Original = @([pscustomobject]@{Before='17';After='18'})
+	Save_Tax_Deployment_State -Path $path -State $plan
+	if ((Get_Tax_Deployment_Stop_Mode $plan) -ne 'Stop') { throw 'One-time partially applied plan cannot be resolved' }
+	$plan.Status = 'Stopped'
+	Save_Tax_Deployment_Edit -Path $path -ExpectedHash (Get-FileHash -LiteralPath $path).Hash -Plan $plan -EditMode Stop -Root $root
+	$saved = Import-Clixml -LiteralPath $path
+	if ($saved.Status -ne 'Stopped' -or $saved.Targets[0].Original[0].Before -ne '17' -or (Get_Tax_Deployment_Conflict -Targets @($target) -Existing $saved -Role Store)) { throw 'Stopped job lost journal or reservation' }
+	if (@(Get-ChildItem -Path (Join-Path $root 'Backups') -Filter '*.xml' -Recurse -File).Count -ne 2) { throw 'Cancellation audit backup missing' }
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment tests passed'

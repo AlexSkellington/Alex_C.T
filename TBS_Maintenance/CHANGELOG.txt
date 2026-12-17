@@ -22,6 +22,9 @@
 #         dates. Store-only jobs leave Host SQL/master unchanged and protect reserved stores.
 #  [NEW]  Edit saved tax schedules, including activation, follow-up, fields and destinations before
 #         activation; edit remaining follow-up after activation. Prior revisions are backed up.
+#  [FIX]  One-time tax deployments ignore disabled follow-up controls and complete without
+#         restoration. Manage deployments provides target errors, worker retry, cancellation of
+#         untouched plans and explicit stop of verified one-time plans with journal backups.
 #  [FIX]  Default Host deployment to selected stores; require explicit Host SQL selection.
 #         Identify reserved destinations before confirmation without changing existing jobs.
 #  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.
