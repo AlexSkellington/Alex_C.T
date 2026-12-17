@@ -16,6 +16,8 @@
 #  [NEW]  Store mode: direct lane SQL or legacy System.ini edits for mapped sales and receiving
 #         tax fields, with individual lane snapshots, backups, verification and follow-up dates.
 #  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
+#  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.
+#         Duplicate suppression is now opt-in; repeated lane/scale/backoffice pings are tested.
 #  [NOTE] Native SMS publication does not verify remote consumption. Legacy INI tasks require
 #         the scheduling administrator to remain logged on. Validate on a test store first.
 

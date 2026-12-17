@@ -452,7 +452,7 @@ catch
 }
 
 Write_Log -Message 'SelfTest file-log probe' -Color 'green'
-Write_Log -Message 'SelfTest file-log probe' -Color 'green'   # identical line again: 120s suppression
+Write_Log -Message 'SelfTest file-log probe' -Color 'green'   # identical line from a second explicit run
 $logFile = Join-Path $logDir ('TBS_Maintenance_' + (Get-Date -Format 'yyyy-MM-dd') + '.log')
 $probeCount = 0
 $probeLine = ''
@@ -463,15 +463,15 @@ if (Test-Path -LiteralPath $logFile)
 	if ($probeCount -gt 0) { $probeLine = $hits[0].Line }
 }
 Check 'G: log file created in the Log folder' (Test-Path -LiteralPath $logFile) $logFile
-Check 'G: probe line written once (repeat suppression honored)' ($probeCount -eq 1) ('count=' + $probeCount)
+Check 'G: repeated explicit actions both logged' ($probeCount -eq 2) ('count=' + $probeCount)
 Check 'G: line format is "HH:mm:ss [ OK ] message"' ($probeLine -match '^\d{2}:\d{2}:\d{2} \[ OK \] SelfTest file-log probe$') ('line: ' + $probeLine)
 
 # v2.6.9 -FileOnly: the line must still reach the FILE log (with its severity
 # tag) even though the box and console are skipped for it.
 Write_Log -Message 'SelfTest file-only probe' -Color 'blue' -FileOnly
-Write_Log -Message 'SelfTest file-only probe' -Color 'blue' -FileOnly   # identical line again: 120s suppression
+Write_Log -Message 'SelfTest file-only probe' -Color 'blue' -FileOnly   # identical line from a second explicit run
 $hitsFo = @(Select-String -Path $logFile -Pattern 'SelfTest file-only probe')
-Check 'G: -FileOnly line written to the file log' (@($hitsFo).Count -eq 1) ('count=' + @($hitsFo).Count)
+Check 'G: repeated -FileOnly lines written to the file log' (@($hitsFo).Count -eq 2) ('count=' + @($hitsFo).Count)
 if (@($hitsFo).Count -gt 0)
 {
 	Check 'G: -FileOnly line keeps the [INFO] tag in the file' ($hitsFo[0].Line -match '\[INFO\] SelfTest file-only probe$') ('line: ' + $hitsFo[0].Line)
@@ -480,6 +480,13 @@ else
 {
 	Check 'G: -FileOnly line keeps the [INFO] tag in the file' $false 'no line found'
 }
+
+# Background callers can still request deduplication explicitly, without hiding normal actions.
+Write_Log -Message 'SelfTest opted-in repeat' -Color 'blue' -SuppressRepeat
+Write_Log -Message 'SelfTest opted-in repeat' -Color 'blue' -SuppressRepeat
+Check 'G: opt-in duplicate suppression works' (@(Select-String -Path $logFile -Pattern 'SelfTest opted-in repeat').Count -eq 1) ''
+Write_Log -Message 'SelfTest opted-in repeat' -Color 'blue'
+Check 'G: ordinary output bypasses the opt-in cache' (@(Select-String -Path $logFile -Pattern 'SelfTest opted-in repeat').Count -eq 2) ''
 
 # Test mode: known expected conditions are reworded, every other line passes unchanged.
 $script:IsTestEnvironment = $true

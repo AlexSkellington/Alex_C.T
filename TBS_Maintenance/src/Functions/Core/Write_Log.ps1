@@ -13,13 +13,14 @@
 #   - Raw              [switch]: skip the presentation layer (severity tags, rewording,
 #                                repeat suppression) - the startup summary formats itself
 #   - FileOnly         [switch]: file log only - skip the box and the console (v2.6.9)
+#   - SuppressRepeat   [switch]: opt in to 120 s deduplication for noisy periodic messages
 #
 # Variables:
 #   - $logBox / $script:LogBox / $global:LogBox / FunctionResults['LogBox']: the log control,
 #     first valid one wins (GUI\05_Log_Area publishes all of them)
 #   - $script:ScriptsLog: folder of the daily file log TBS_Maintenance_<yyyy-MM-dd>.log
 #   - $script:IsTestEnvironment: enables the friendly test-mode rewording
-#   - $script:LogSeen: line -> last time written (120 s repeat suppression)
+#   - $script:LogSeen: opt-in repeat suppression cache (120 s)
 #   - $script:WriteLogColors / $script:WriteLogFriendly: lookup tables, built on first use
 #
 # Notes:
@@ -41,7 +42,9 @@ function Write_Log
 		[Parameter(Mandatory = $false)]
 		[switch]$Raw,
 		[Parameter(Mandatory = $false)]
-		[switch]$FileOnly
+		[switch]$FileOnly,
+		[Parameter(Mandatory = $false)]
+		[switch]$SuppressRepeat
 	)
 
 	# ----------------------------------------------------------------------------------------------
@@ -94,7 +97,7 @@ function Write_Log
 	#   1) test mode: known expected conditions are reworded (shown orange)
 	#   2) raw .NET exception dumps are squashed to their message (~200 chars)
 	#   3) a severity tag by colour: [ OK ] / [WARN] / [FAIL] / [INFO]
-	#   4) identical lines are suppressed for 120 s (stops per-lane repeat spam)
+	#   4) repeat suppression is opt-in only; every explicit tool run logs its own results
 	# ----------------------------------------------------------------------------------------------
 	if (-not $Raw)
 	{
@@ -139,12 +142,18 @@ function Write_Log
 		elseif ($selColor -eq [System.Drawing.Color]::Red) { $tag = '[FAIL] ' }
 		elseif ($selColor -eq [System.Drawing.Color]::DodgerBlue -or $selColor -eq [System.Drawing.Color]::Cyan) { $tag = '[INFO] ' }
 
-		if (-not $script:LogSeen) { $script:LogSeen = @{ } }
-		if ($script:LogSeen.Count -gt 400) { $script:LogSeen.Clear() }
-		$lineKey = $tag + $Message
-		$nowT = [datetime]::Now
-		if ($script:LogSeen.ContainsKey($lineKey) -and ($nowT - $script:LogSeen[$lineKey]).TotalSeconds -lt 120) { return }
-		$script:LogSeen[$lineKey] = $nowT
+		# Do not suppress user-triggered actions globally. A second ping or maintenance
+		# run must show its own output even if the results are identical.
+		if ($SuppressRepeat)
+		{
+			if (-not $script:LogSeen) { $script:LogSeen = @{ } }
+			if ($script:LogSeen.Count -gt 400) { $script:LogSeen.Clear() }
+			# Keep file-only traffic from suppressing a visible message.
+			$lineKey = [string][bool]$FileOnly + '|' + $tag + $Message
+			$nowT = [datetime]::Now
+			if ($script:LogSeen.ContainsKey($lineKey) -and ($nowT - $script:LogSeen[$lineKey]).TotalSeconds -lt 120) { return }
+			$script:LogSeen[$lineKey] = $nowT
+		}
 
 		$Message = $tag + $Message
 	}
