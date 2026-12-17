@@ -12,3 +12,7 @@ Server Tools > Tax Deployment Manager. Supports editing existing TAX_DET fields 
 - Test failures at every SQL/file/journal commit boundary, including a process crash, SQL commit acknowledgement loss and master file replacement failure.
 - Verify runtime target identity, ACL inheritance, task repetition and time-zone/DST handling before release.
 - Run Windows PowerShell 5.1 CI, sandbox UI screenshots and SQL LocalDB tests. Do not merge or release until reviewed.
+
+## Legacy lane option
+
+Store Server mode offers Legacy System.ini (TAX1 Rate only) as an explicit alternative to LANESQL. It uses local Ter_Load.sql to resolve selected lane UNC paths, edits only Rate under [TAX1], snapshots each lane's original value at activation, and supports original/custom follow-up. Local server SQL and master load still update first. The legacy plan uses the current interactive administrator (no password, no execution while logged off), with minute retries and logon catch-up rather than the BAT's hourly 24-hour reassertion. Other modes retain SYSTEM. No lane SQL write or XF publication is performed. Verify actual TER layout, SMB access, System.ini read-back and SMS runtime reload behavior on a test lane.

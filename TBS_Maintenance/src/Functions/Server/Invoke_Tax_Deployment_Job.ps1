@@ -118,6 +118,23 @@ function Invoke_Tax_Deployment_Job
 					if ($master[0].State -ne $required) { continue }
 				}
 
+				# Legacy lane delivery is an explicit alternative to lane SQL.
+				if ($target.PSObject.Properties['IniPath'] -and $target.IniPath)
+				{
+					try
+					{
+						Invoke_Tax_Legacy_Lane -Plan $plan -Target $target -Phase $phase -JobPath $jobFile.FullName -Root $Root
+						& $log ($plan.Id + ' ' + $target.Name + ' ' + $phase + ': System.ini Rate verified.')
+					}
+					catch
+					{
+						$target.LastError = $_.Exception.Message
+						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+						& $log ($plan.Id + ' ' + $target.Name + ': ' + $target.LastError)
+					}
+					continue
+				}
+
 				$conn = $null
 				$tx = $null
 				$stage = $null

@@ -87,15 +87,16 @@ function Show_Tax_Deployment_Manager
 		$endPicker.SetBounds(340, 415, 250, 30)
 		$dialog.Controls.Add($endPicker)
 		$lanes = New-Object System.Windows.Forms.CheckBox
-		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores' } else { 'Include selected SQL lanes' }
+		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores' } else { 'Include selected lanes' }
 		$lanes.SetBounds(610, 375, 360, 30)
 		$dialog.Controls.Add($lanes)
 		$routeMode = New-Object System.Windows.Forms.ComboBox
 		$routeMode.DropDownStyle = 'DropDownList'
-		$routeMode.Items.AddRange(@('SMS XF folders (full Host load)', 'Direct SQL (per-store snapshot)'))
+		if ($role -eq 'Host') { $routeMode.Items.AddRange(@('SMS XF folders (full Host load)', 'Direct SQL (per-store snapshot)')) }
+		else { $routeMode.Items.AddRange(@('Direct SQL (LANESQL)', 'Legacy System.ini (TAX1 Rate only)')) }
 		$routeMode.SelectedIndex = 0
 		$routeMode.SetBounds(610, 415, 360, 30)
-		$routeMode.Visible = ($role -eq 'Host')
+		$routeMode.Visible = $true
 		$routeMode.Enabled = $false
 		$lanes.Add_CheckedChanged({ $routeMode.Enabled = $lanes.Checked })
 		$dialog.Controls.Add($routeMode)
@@ -228,6 +229,23 @@ function Show_Tax_Deployment_Manager
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
 		}
+		elseif ($lanes.Checked -and $routeMode.SelectedIndex -eq 1)
+		{
+			# Legacy mode is deliberately explicit, and can only represent TAX1 Rate.
+			if ($changes.Count -ne 1 -or $changes[0].Id -ne '1' -or $changes[0].Field -ne 'F3062' -or -not $changes[0].Value -or ($restoreMode -eq 'Custom' -and -not $changes[0].Later)) { throw 'Legacy System.ini supports only a nonblank Tax 1 Rate change and follow-up.' }
+			$terPath = Join-Path $script:OfficePath 'Load\Ter_Load.sql'
+			$legacy = @(Get_Tax_Legacy_Lanes -Text ([System.IO.File]::ReadAllText($terPath, [System.Text.Encoding]::Default)) -StoreNumber $store)
+			if (-not $legacy.Count) { throw 'No valid legacy lane mappings in Ter_Load.sql.' }
+			$choices = @{}
+			foreach ($node in $legacy) { $choices["$($node.Lane) | $($node.Machine)"] = $node }
+			$selected = Show_CheckList_Form -Title 'Legacy TAX1 - Select lanes' -Prompt 'Select lanes for System.ini Rate deployment.' -Items @($choices.Keys | Sort-Object)
+			$nodes = @(Resolve_Tax_Host_Selection -Selection $selected -Choices $choices)
+			if (-not $nodes.Count) { return }
+			foreach ($node in $nodes)
+			{
+				$targets += [pscustomobject]@{ Name = "Legacy lane $($node.Lane)"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; IniPath = $node.IniPath; TerPath = $terPath; Lane = $node.Lane; State = 'Pending'; Original = @(); LastError = '' }
+			}
+		}
 		elseif ($lanes.Checked)
 		{
 			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane'
@@ -253,7 +271,16 @@ function Show_Tax_Deployment_Manager
 			}
 			foreach ($t in $queueTargets) { $preview += $t.QueuePath }
 		}
-		else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
+		else
+		{
+			$legacyTargets = @($targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath })
+			if ($legacyTargets.Count)
+			{
+				$preview += '', 'Legacy: local server SQL and master load are updated; selected lanes receive only [TAX1] Rate in System.ini. Each lane has its own original snapshot. The task runs as the current logged-on administrator, like the legacy BAT. No lane SQL update or XF file is sent.'
+				foreach ($t in $legacyTargets) { $preview += $t.IniPath }
+			}
+			else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
+		}
 		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
 
 		# Restrict SYSTEM worker inputs to administrators and SYSTEM.
@@ -277,7 +304,7 @@ function Show_Tax_Deployment_Manager
 		}
 		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
 		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Invoke_Tax_Deployment_Job'))
+		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
 		{
 			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
 		}
@@ -288,7 +315,18 @@ function Show_Tax_Deployment_Manager
 		$boot = New-ScheduledTaskTrigger -AtStartup
 		$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 		$taskName = 'TBS Tax Deployment Manager'
-		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
+		# Legacy UNC access uses the interactive administrator, matching the BAT's /IT behavior.
+		if (@($targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath }).Count)
+		{
+			$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+			$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+			$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $logon) -Settings $settings -Principal $principal -Force
+		}
+		else
+		{
+			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
+		}
 		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = '' }
 		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
 		$lock.Dispose()
