@@ -89,4 +89,29 @@ try
 	if (-not ([System.IO.File]::ReadAllText($queue).Contains('follow-up'))) { throw 'Follow-up content not published' }
 }
 finally { Remove-Item -LiteralPath $testOffice -Recurse -Force -ErrorAction SilentlyContinue }
+# Legacy parser and editor: preserve unrelated tax sections, support missing Rate restoration.
+. (Join-Path $src 'Get_Tax_Legacy_Lanes.ps1')
+. (Join-Path $src 'Edit_Tax_Legacy_Ini.ps1')
+$ter = @'
+INSERT INTO Ter_Load VALUES
+('@STORE','001','Terminal 001','\\POS001\storeman\Office\XF014001\','@HOST'),
+('014','002','Terminal 002','\\POS002\storeman\Office\XF014002\','@HOST'),
+('025','003','Terminal 003','\\POS003\storeman\Office\XF025003\','@HOST'),
+('014','004','Terminal 004','\\POS004\storeman\Office\XF014005\','@HOST'),
+('014','901','Server','@HOST','@HOST');
+'@
+$legacy = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber '014')
+if ($legacy.Count -ne 2 -or $legacy[0].IniPath -ne '\\POS001\storeman\Office\System.ini') { throw 'Legacy TER mapping failed' }
+$ini = "[TAX1]`r`nRate=6.5`r`nByLine=1`r`n[TAX2]`r`nRate=9`r`n"
+$updated = Edit_Tax_Legacy_Ini -Text $ini -Set -Rate '7'
+if ($updated.Rate -ne '6.5' -or $updated.Text -cne $ini.Replace('Rate=6.5', 'Rate=7')) { throw 'Legacy TAX1 edit changed unrelated data' }
+$restored = Edit_Tax_Legacy_Ini -Text $updated.Text -Set -Rate $updated.Rate
+if ($restored.Text -cne $ini) { throw 'Legacy TAX1 restoration failed' }
+$missing = $ini.Replace("Rate=6.5`r`n", '')
+$added = Edit_Tax_Legacy_Ini -Text $missing -Set -Rate '8'
+if ($null -ne $added.Rate -or (Edit_Tax_Legacy_Ini -Text $added.Text).Rate -ne '8') { throw 'Legacy missing Rate insertion failed' }
+if ((Edit_Tax_Legacy_Ini -Text $added.Text -Set -Rate $null).Text -cne $missing) { throw 'Legacy missing Rate restoration failed' }
+$rejected = $false
+try { $null = Edit_Tax_Legacy_Ini -Text ($ini + '[TAX1]') -Set -Rate '8' } catch { $rejected = $true }
+if (-not $rejected) { throw 'Duplicate legacy section accepted' }
 Write-Host 'Tax deployment pure-function tests passed'
