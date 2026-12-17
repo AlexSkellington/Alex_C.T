@@ -113,7 +113,7 @@ function Invoke_Tax_Legacy_Lane
 		$verified = Edit_Tax_Legacy_Ini -Text $verifiedText -Section $entry.Section -Key $entry.Key
 		if (-not [object]::Equals($verified.Value, $desired)) { throw "Legacy [$($entry.Section)] $($entry.Key) read-back failed." }
 	}
-	$Target.State = if ($Phase -eq 'Activate' -and $Plan.EndUtc) { 'Activated' } else { 'Done' }
+	$Target.State = if ($Phase -eq 'Activate' -and (Test_Tax_Deployment_Followup -Plan $Plan)) { 'Activated' } else { 'Done' }
 	$Target.LastError = ''
 	Save_Tax_Deployment_State -Path $JobPath -State $Plan
 }
