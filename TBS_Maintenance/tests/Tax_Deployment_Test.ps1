@@ -488,4 +488,26 @@ try
 	}
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+# The active status panel must match the manager and never advertise closed work.
+. (Join-Path $src 'Get_Tax_Deployment_Display_Lines.ps1')
+$displayPlan = [pscustomobject]@{
+	Id='display'; Status='Pending'; StartUtc=[datetime]::UtcNow.AddHours(1)
+	EndUtc=[datetime]::UtcNow.AddHours(2); RestoreMode='Original'; ProbeEnabled=$true
+	ProbeIntervalMinutes=5; ProbeDurationMinutes=360
+	Targets=@([pscustomobject]@{Name='Lane 001';State='Pending';LastError=''})
+}
+$activeText = @(Get_Tax_Deployment_Display_Lines -Plan $displayPlan) -join ' '
+if ($activeText -notmatch 'Activation:' -or $activeText -notmatch 'Follow-up:' -or $activeText -notmatch 'Lane 001: Pending') { throw 'Active deployment details missing' }
+foreach ($state in @('Cancelled','Stopped','Completed','QueuedUnverified'))
+{
+	$displayPlan.Status = $state
+	if (@(Get_Tax_Deployment_Display_Lines -Plan $displayPlan).Count) { throw "Closed deployment visible in active view: $state" }
+	$historyText = @(Get_Tax_Deployment_Display_Lines -Plan $displayPlan -IncludeHistory) -join ' '
+	if ($historyText -notmatch 'History only - no further execution' -or $historyText -match 'Follow-up:|Probes:|Next eligible probe') { throw "Closed schedule advertised future execution: $state" }
+	if ($state -eq 'Cancelled' -and ($historyText -notmatch 'Lane 001: Cancelled - not executed' -or $historyText -match 'Lane 001: Pending')) { throw 'Cancelled lane still displayed as pending' }
+	if ($state -eq 'Stopped' -and $historyText -notmatch 'Stopped - no further attempts') { throw 'Stopped lane status misleading' }
+}
+$displayPlan.Status = 'Attention'
+if (-not @(Get_Tax_Deployment_Display_Lines -Plan $displayPlan).Count) { throw 'Attention deployment hidden from active view' }
+if ($displayPlan.Targets[0].State -ne 'Pending') { throw 'Display logic modified the saved target state' }
 Write-Host 'Tax deployment tests passed'

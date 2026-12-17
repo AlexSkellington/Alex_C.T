@@ -22,6 +22,8 @@
 #         dates. Store-only jobs leave Host SQL/master unchanged and protect reserved stores.
 #  [NEW]  Edit saved tax schedules, including activation, follow-up, fields and destinations before
 #         activation; edit remaining follow-up after activation. Prior revisions are backed up.
+#  [FIX]  Active tax status matches Manage deployments; closed schedules appear only in optional
+#         history, with accurate cancelled/stopped labels and automatic status refresh.
 #  [NEW]  Optional repeated tax delivery probes, default every 5 minutes for 6 hours per phase.
 #         Retry unresolved targets only; follow-up takes priority. Hidden worker launcher,
 #         configurable policy, bounded retry windows and manual retry of exhausted jobs.
