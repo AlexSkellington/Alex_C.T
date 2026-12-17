@@ -48,6 +48,46 @@ try
 }
 finally { [System.Threading.SynchronizationContext]::SetSynchronizationContext($null) }
 
+# Exercise the full menu action twice for every node type in the same process.
+# Use loopback targets and the real logger/RichTextBox, not a mocked logger.
+foreach ($name in @('Write_Log', 'Ping_All_Nodes'))
+{
+	$definition = $ast.Find({ param ($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+	if (-not $definition) { throw "Missing function: $name" }
+	. ([scriptblock]::Create($definition.Extent.Text))
+}
+Add-Type -AssemblyName System.Drawing
+$script:LogBox = New-Object System.Windows.Forms.RichTextBox
+$script:ScriptsLog = Join-Path $env:TEMP ('TBS_Ping_' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -Path $script:ScriptsLog -ItemType Directory
+$script:FunctionResults = @{
+	LaneNumToMachineName = @{ '001' = '127.0.0.1' }
+	ScaleCodeToIPInfo = @{ '801' = [pscustomobject]@{ FullIP = '127.0.0.1'; ScaleName = 'Test scale' } }
+	BackofficeNumToMachineName = @{ '902' = '127.0.0.1' }
+}
+[System.Threading.SynchronizationContext]::SetSynchronizationContext($winCtx)
+try
+{
+	foreach ($type in @('Lane', 'Scale', 'Backoffice'))
+	{
+		Ping_All_Nodes -NodeType $type -StoreNumber '001'
+		Ping_All_Nodes -NodeType $type -StoreNumber '001'
+		$marker = [regex]::Escape("Ping_All_Nodes ($type) Function Completed")
+		Check ($type + ': both invocations visible in GUI log') ([regex]::Matches($script:LogBox.Text, $marker).Count -eq 2)
+		$summary = switch ($type) { 'Lane' { 'Lanes' } 'Scale' { 'Scales' } 'Backoffice' { 'Backoffices' } }
+		Check ($type + ': both invocations report successful ping') ([regex]::Matches($script:LogBox.Text, [regex]::Escape("Ping Summary for $summary (Store Number: 001) - Success: 1, Failed: 0.")).Count -eq 2)
+	}
+	$logFile = Join-Path $script:ScriptsLog ('TBS_Maintenance_' + (Get-Date -Format 'yyyy-MM-dd') + '.log')
+	$fileText = [System.IO.File]::ReadAllText($logFile)
+	Check 'all six ping runs recorded in file log' ([regex]::Matches($fileText, 'Ping_All_Nodes \((?:Lane|Scale|Backoffice)\) Function Completed').Count -eq 6)
+}
+finally
+{
+	[System.Threading.SynchronizationContext]::SetSynchronizationContext($null)
+	$script:LogBox.Dispose()
+	Remove-Item -LiteralPath $script:ScriptsLog -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host ("Result: {0} passed, {1} failed" -f $pass, $fail) -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
 if ($fail -gt 0) { exit 1 }
 exit 0
