@@ -16,7 +16,11 @@ function Get_Tax_Deployment_Conflict
 		{
 			if ([string]$old.Store -eq [string]$target.Store -or ($old.IsSource -and $target.IsSource))
 			{
-				return "Store $($target.Store) or the shared Host is reserved by deployment $($Existing.Id) ($($Existing.Status))."
+				if ($target.IsSource)
+				{
+					return "Host SQL and master load are reserved by deployment $($Existing.Id) ($($Existing.Status)). For another store, leave Update Host SQL and master load unchecked and select only unreserved stores. The existing deployment has not been changed."
+				}
+				return "Store $($target.Store) is reserved by deployment $($Existing.Id) ($($Existing.Status)). Select another store or wait until the existing deployment is resolved. The existing deployment has not been changed."
 			}
 		}
 	}

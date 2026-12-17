@@ -20,6 +20,8 @@
 #  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
 #  [NEW]  Independent Host store schedules can coexist with separate activation and follow-up
 #         dates. Store-only jobs leave Host SQL/master unchanged and protect reserved stores.
+#  [FIX]  Default Host deployment to selected stores; require explicit Host SQL selection.
+#         Identify reserved destinations before confirmation without changing existing jobs.
 #  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.
 #         Duplicate suppression is now opt-in; repeated lane/scale/backoffice pings are tested.
 #  [NOTE] Native SMS publication does not verify remote consumption. Legacy INI tasks require
