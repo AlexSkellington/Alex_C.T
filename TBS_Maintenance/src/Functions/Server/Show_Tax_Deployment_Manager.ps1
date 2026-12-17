@@ -20,20 +20,45 @@ function Show_Tax_Deployment_Manager
 		if (-not $builder.IntegratedSecurity -or $builder.InitialCatalog -ne $script:FunctionResults['DBNAME']) { throw 'Windows authentication and a matching database identity are required.' }
 		$conn = New-Object System.Data.SqlClient.SqlConnection($cs)
 		$conn.Open()
-		$data = Get_Tax_Deployment_Data -Connection $conn
-		$conn.Dispose()
-		$conn = $null
+		$legacyOnly = $false
+		$localIni = Join-Path $script:OfficePath 'System.ini'
+		try
+		{
+			$data = Get_Tax_Deployment_Data -Connection $conn
+		}
+		catch
+		{
+			# SQL error 208 is "invalid object name". Fall back only for the known
+			# missing TAX_DET table on a Store Server, not permissions/network errors.
+			$ex = $_.Exception
+			$missingTable = $false
+			while ($ex)
+			{
+				if ($ex -is [System.Data.SqlClient.SqlException] -and $ex.Number -eq 208 -and $ex.Message -match 'dbo\.TAX_DET') { $missingTable = $true; break }
+				$ex = $ex.InnerException
+			}
+			if ($role -ne 'Store' -or -not $missingTable) { throw }
+			$legacyOnly = $true
+			$iniText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($localIni))
+			$data = Get_Tax_Legacy_Data -Text $iniText
+			Write_Log 'Legacy SMS detected: TAX_DET is absent. Using local System.ini as the tax source.' 'yellow'
+		}
+		finally
+		{
+			$conn.Dispose()
+			$conn = $null
+		}
 		$root = Join-Path $script:ScriptsFolder 'Tax_Deployment'
 		$jobs = Join-Path $root 'Jobs'
 		$dialog = New-Object System.Windows.Forms.Form
-		$dialog.Text = "Tax Deployment Manager - $role mode ($store)"
+		$dialog.Text = if ($legacyOnly) { "Tax Deployment Manager - Legacy Store ($store)" } else { "Tax Deployment Manager - $role mode ($store)" }
 		$dialog.StartPosition = 'CenterScreen'
 		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 650)
 		$dialog.FormBorderStyle = 'FixedDialog'
 		$dialog.MaximizeBox = $false
 		$dialog.Font = [System.Drawing.Font]::new('Segoe UI', 10)
 		$label = New-Object System.Windows.Forms.Label
-		$label.Text = 'Tax configuration | Edit existing records. Blank means SQL NULL.'
+		$label.Text = if ($legacyOnly) { 'Legacy System.ini | Edit existing tax sections. Blank means empty value.' } else { 'Tax configuration | Edit existing records. Blank means SQL NULL.' }
 		$label.Font = [System.Drawing.Font]::new('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
 		$label.SetBounds(16, 12, 960, 34)
 		$dialog.Controls.Add($label)
@@ -44,10 +69,17 @@ function Show_Tax_Deployment_Manager
 		$grid.RowHeadersVisible = $false
 		$grid.AutoSizeColumnsMode = 'Fill'
 		$fields = [ordered]@{ F3060 = 'Tax ID'; F3061 = 'Description'; F3062 = 'Rate'; F3063 = 'Start'; F3064 = 'Round'; F3065 = 'ByLine'; F3066 = 'VAT'; F3067 = 'Addon'; F3068 = 'Taxable TLZ'; F3069 = 'Tax TLZ'; F3070 = 'Exempt TLZ' }
+		# Legacy sources expose only mapped fields; section names are read-only.
+		if ($legacyOnly)
+		{
+			$fields.Remove('F3065')
+			$fields.Remove('F3070')
+			$fields['F3061'] = 'INI section'
+		}
 		foreach ($field in $fields.Keys)
 		{
 			$i = $grid.Columns.Add($field, $fields[$field])
-			$grid.Columns[$i].ReadOnly = ($field -eq 'F3060')
+			$grid.Columns[$i].ReadOnly = ($field -eq 'F3060' -or ($legacyOnly -and $field -eq 'F3061'))
 		}
 		$culture = [System.Globalization.CultureInfo]::InvariantCulture
 		foreach ($row in $data.Rows)
@@ -93,12 +125,14 @@ function Show_Tax_Deployment_Manager
 		$routeMode = New-Object System.Windows.Forms.ComboBox
 		$routeMode.DropDownStyle = 'DropDownList'
 		if ($role -eq 'Host') { $routeMode.Items.AddRange(@('SMS XF folders (full Host load)', 'Direct SQL (per-store snapshot)')) }
+		elseif ($legacyOnly) { $routeMode.Items.Add('Legacy System.ini (sales/receiving tax)') | Out-Null }
 		else { $routeMode.Items.AddRange(@('Direct SQL (LANESQL)', 'Legacy System.ini (sales/receiving tax)')) }
 		$routeMode.SelectedIndex = 0
 		$routeMode.SetBounds(610, 415, 360, 30)
 		$routeMode.Visible = $true
 		$routeMode.Enabled = $false
-		$lanes.Add_CheckedChanged({ $routeMode.Enabled = $lanes.Checked })
+		if ($legacyOnly) { $lanes.Checked = $true }
+		$lanes.Add_CheckedChanged({ $routeMode.Enabled = ($lanes.Checked -and -not $legacyOnly) })
 		$dialog.Controls.Add($routeMode)
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
@@ -218,9 +252,19 @@ function Show_Tax_Deployment_Manager
 				if ($c.Field -ne 'F3061' -and $v -and $v -notmatch '^[+-]?\d+(?:\.\d+)?$') { throw "Invalid numeric value: $($c.Field)." }
 			}
 		}
-		$load = Join-Path $script:OfficePath 'Load\Tax_Det_Load.sql'
-		$null = ConvertTo_Tax_Det_Load -Rows $data.Rows -Template ([System.IO.File]::ReadAllText($load, [System.Text.Encoding]::GetEncoding(1252)))
-		$targets = @([pscustomobject]@{ Name = "$role $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
+		# A legacy Store has no SQL tax table or required master tax load. Its local
+		# System.ini is the source and first target; selected lanes use their own snapshots.
+		if ($legacyOnly)
+		{
+			foreach ($change in $changes) { $null = Get_Tax_Legacy_Field -Id $change.Id -Field $change.Field }
+			$targets = @([pscustomobject]@{ Name = "Legacy Store $store server"; Store = $store; IsSource = $true; ConnectionString = ''; LoadPath = ''; IniPath = $localIni; LocalIni = $true; OfficePath = $script:OfficePath; Lane = '901'; State = 'Pending'; Original = @(); LastError = '' })
+		}
+		else
+		{
+			$load = Join-Path $script:OfficePath 'Load\Tax_Det_Load.sql'
+			$null = ConvertTo_Tax_Det_Load -Rows $data.Rows -Template ([System.IO.File]::ReadAllText($load, [System.Text.Encoding]::GetEncoding(1252)))
+			$targets = @([pscustomobject]@{ Name = "$role $store server"; Store = $store; IsSource = $true; ConnectionString = $cs; LoadPath = $load; State = 'Pending'; Original = @(); LastError = '' })
+		}
 		if ($lanes.Checked -and $role -eq 'Host')
 		{
 			$native = ($routeMode.SelectedIndex -eq 0)
@@ -229,7 +273,7 @@ function Show_Tax_Deployment_Manager
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
 		}
-		elseif ($lanes.Checked -and $routeMode.SelectedIndex -eq 1)
+		elseif ($lanes.Checked -and ($legacyOnly -or $routeMode.SelectedIndex -eq 1))
 		{
 			# Validate all selected fields before choosing lanes or registering a job.
 			# Unknown SQL fields must not be silently dropped from legacy deployment.
@@ -277,7 +321,15 @@ function Show_Tax_Deployment_Manager
 			$legacyTargets = @($targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath })
 			if ($legacyTargets.Count)
 			{
-				$preview += '', 'Legacy: local server SQL and master load are updated; selected lanes receive only the mapped TAX/RECTAX keys in System.ini; SQL NULL becomes an empty INI value. Each lane has its own original snapshot. The task runs as the current logged-on administrator, like the legacy BAT. No lane SQL update or XF file is sent.'
+				if ($legacyOnly)
+				{
+					$preview += '', 'Legacy-only: update local server System.ini and selected lane System.ini files. No TAX_DET SQL or master tax load is used.'
+				}
+				else
+				{
+					$preview += '', 'Legacy lane route: local server SQL and master load are updated; selected lanes receive mapped TAX/RECTAX keys in System.ini.'
+				}
+				$preview += 'Each INI target has its own original snapshot. Blank values remain empty. The task runs as the logged-on administrator. No lane SQL update or XF file is sent.'
 				foreach ($t in $legacyTargets) { $preview += $t.IniPath }
 			}
 			else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }

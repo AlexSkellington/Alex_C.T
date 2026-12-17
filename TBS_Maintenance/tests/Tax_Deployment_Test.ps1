@@ -171,4 +171,35 @@ foreach ($c in $changes)
 if (-not $modified.Contains('NonCyclicBreakPoint=7,11,12') -or -not $modified.Contains('Rate=99')) { throw 'Unrelated INI values were modified' }
 foreach ($r in $snapshot) { $modified = (Edit_Tax_Legacy_Ini -Text $modified -Section $r.Section -Key $r.Key -Set -Value $r.Original).Text }
 if ($modified -cne $fixture) { throw 'Multi-tax original restoration failed' }
-Write-Host 'Tax deployment pure-function tests passed'
+# Legacy-only source and full worker: no SQL connection or master load required.
+. (Join-Path $src 'Get_Tax_Legacy_Data.ps1')
+. (Join-Path $src 'Invoke_Tax_Legacy_Lane.ps1')
+. (Join-Path $src 'Invoke_Tax_Deployment_Job.ps1')
+$legacyData = Get_Tax_Legacy_Data -Text $fixture
+if ($legacyData.Rows.Count -ne 4 -or $legacyData.Rows[1].F3062 -ne '8.5' -or $legacyData.Rows[3].F3060 -ne 12) { throw 'Legacy source preview failed' }
+$root = Join-Path $env:TEMP ('tbs-tax-legacy-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	$iniPath = Join-Path $root 'System.ini'
+	$encoding = [System.Text.Encoding]::GetEncoding(28591)
+	[System.IO.File]::WriteAllBytes($iniPath, $encoding.GetBytes($fixture))
+	$jobPath = Join-Path $root 'Jobs\legacy.xml'
+	$target = [pscustomobject]@{ Name='Legacy local'; Store='014'; IsSource=$true; ConnectionString=''; LoadPath=''; LocalIni=$true; OfficePath=$root; IniPath=$iniPath; Lane='901'; State='Pending'; Original=@(); LastError='' }
+	$plan = [pscustomobject]@{ Id='legacy'; StartUtc=[datetime]::UtcNow.AddMinutes(-1); EndUtc=[datetime]::UtcNow.AddHours(1); RestoreMode='Original'; Status='Pending'; Targets=@($target); Changes=@([pscustomobject]@{Id='1';Field='F3062';Expected='5';Value='6';Later='5'}, [pscustomobject]@{Id='12';Field='F3062';Expected='';Value='7';Later=''}) }
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Targets[0].State -ne 'Activated') { throw ('Legacy-only activation failed: ' + $plan.Targets[0].LastError) }
+	$after = Get_Tax_Legacy_Data -Text ($encoding.GetString([System.IO.File]::ReadAllBytes($iniPath)))
+	if ($after.Rows[0].F3062 -ne '6' -or $after.Rows[3].F3062 -ne '7') { throw 'Legacy-only activation content failed' }
+	$plan.EndUtc = [datetime]::UtcNow.AddSeconds(-1)
+	Save_Tax_Deployment_State -Path $jobPath -State $plan
+	Invoke_Tax_Deployment_Job -Root $root
+	$plan = Import-Clixml -LiteralPath $jobPath
+	if ($plan.Status -ne 'Completed' -or $plan.Targets[0].State -ne 'Done') { throw ('Legacy-only follow-up failed: ' + $plan.Targets[0].LastError) }
+	if ($encoding.GetString([System.IO.File]::ReadAllBytes($iniPath)) -cne $fixture) { throw 'Legacy-only follow-up did not restore original file' }
+	if (@(Get-ChildItem -Path (Join-Path $root 'Backups') -Filter '*.ini' -File -Recurse).Count -ne 2) { throw 'Legacy-only backups missing' }
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host 'Tax deployment tests passed'

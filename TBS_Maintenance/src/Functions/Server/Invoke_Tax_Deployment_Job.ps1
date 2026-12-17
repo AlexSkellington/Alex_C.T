@@ -48,7 +48,7 @@ function Invoke_Tax_Deployment_Job
 			if ($phase -eq 'Wait') { continue }
 
 			# A single active plan is supported. Masters must succeed before their lanes.
-			foreach ($target in @($plan.Targets | Sort-Object @{ Expression = { if ($_.LoadPath) { 0 } else { 1 } } }))
+			foreach ($target in @($plan.Targets | Sort-Object @{ Expression = { if ($_.IsSource) { 0 } elseif ($_.LoadPath) { 1 } else { 2 } } }))
 			{
 				$phase = Get_Tax_Deployment_Phase -Plan $plan
 				if ($target.State -in @('Done', 'Skipped', 'Conflict', 'Queued')) { continue }
@@ -110,17 +110,17 @@ function Invoke_Tax_Deployment_Job
 					Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
 					continue
 				}
-				if (-not $target.LoadPath)
-				{
-					$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store })
-					if ($master.Count -ne 1) { throw 'A lane must have exactly one selected master.' }
-					$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
-					if ($master[0].State -ne $required) { continue }
-				}
-
-				# Legacy lane delivery is an explicit alternative to lane SQL.
+				# Legacy INI targets can have a local INI source rather than a SQL master.
+				# Restore previously touched INI lanes independently if the source fails.
 				if ($target.PSObject.Properties['IniPath'] -and $target.IniPath)
 				{
+					if (-not $target.IsSource -and ($phase -eq 'Activate' -or $target.State -eq 'Pending'))
+					{
+						$master = @($plan.Targets | Where-Object { $_.IsSource -and $_.Store -eq $target.Store })
+						if ($master.Count -ne 1) { throw 'A legacy lane must have exactly one local source.' }
+						$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+						if ($master[0].State -ne $required) { continue }
+					}
 					try
 					{
 						Invoke_Tax_Legacy_Lane -Plan $plan -Target $target -Phase $phase -JobPath $jobFile.FullName -Root $Root
@@ -133,6 +133,13 @@ function Invoke_Tax_Deployment_Job
 						& $log ($plan.Id + ' ' + $target.Name + ': ' + $target.LastError)
 					}
 					continue
+				}
+				if (-not $target.LoadPath)
+				{
+					$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store })
+					if ($master.Count -ne 1) { throw 'A lane must have exactly one selected master.' }
+					$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+					if ($master[0].State -ne $required) { continue }
 				}
 
 				$conn = $null
@@ -327,9 +334,15 @@ function Invoke_Tax_Deployment_Job
 			if (-not $plan.EndUtc -or $finalPhase -ne 'Activate')
 			{
 				# Lanes blocked by a permanently conflicting master require manual attention.
-				foreach ($target in @($plan.Targets | Where-Object { -not $_.LoadPath -and -not ($_.PSObject.Properties['QueuePath'] -and $_.QueuePath) -and $_.State -notin @('Done', 'Skipped', 'Conflict', 'Queued') }))
+				foreach ($target in @($plan.Targets | Where-Object { -not $_.IsSource -and -not $_.LoadPath -and -not ($_.PSObject.Properties['QueuePath'] -and $_.QueuePath) -and $_.State -notin @('Done', 'Skipped', 'Conflict', 'Queued') }))
 				{
-					$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store })
+					# Include an INI-only source in terminal-state checks for untouched lanes.
+					if ($target.PSObject.Properties['IniPath'] -and $target.IniPath)
+					{
+						if ($target.State -in @('Captured', 'Activated')) { continue }
+						$master = @($plan.Targets | Where-Object { $_.IsSource -and $_.Store -eq $target.Store })
+					}
+					else { $master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store }) }
 					if ($master.Count -eq 1 -and $master[0].State -in @('Conflict', 'Skipped'))
 					{
 						$target.State = 'Conflict'

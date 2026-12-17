@@ -9,12 +9,14 @@
 #  Tax Deployment Manager
 # ===================================================================================================
 #
-#  [NEW]  Server Tools > Tax Deployment Manager (below Schedule): edit existing TAX_DET fields,
+#  [NEW]  Server Tools > Schedule > Tax Deployment Manager: edit existing TAX_DET fields,
 #         deploy now or later, and optionally restore original or apply custom follow-up values.
 #  [NEW]  Host mode: native ADDRPL XF file deployment or direct SQL per-store updates.
 #         Clears and verifies the archive bit on each newly published destination file.
 #  [NEW]  Store mode: direct lane SQL or legacy System.ini edits for mapped sales and receiving
 #         tax fields, with individual lane snapshots, backups, verification and follow-up dates.
+#  [FIX]  Older Store Servers without dbo.TAX_DET use local System.ini directly; no tax SQL
+#         table or Tax_Det_Load.sql is required for the legacy-only route.
 #  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
 #  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.
 #         Duplicate suppression is now opt-in; repeated lane/scale/backoffice pings are tested.

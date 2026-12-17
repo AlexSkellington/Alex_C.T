@@ -10,10 +10,18 @@ function Invoke_Tax_Legacy_Lane
 	$ErrorActionPreference = 'Stop'
 	$changes = @($Plan.Changes)
 	if (-not $changes.Count) { throw 'Legacy deployment has no changes.' }
-	# Recheck the TER route at execution, including follow-up. Never guess a machine.
-	$ter = [System.IO.File]::ReadAllText($Target.TerPath, [System.Text.Encoding]::Default)
-	$routes = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
-	if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER mapping changed; refusing deployment.' }
+	# Local legacy sources have no TER lane mapping. Validate the saved local path.
+	if ($Target.PSObject.Properties['LocalIni'] -and $Target.LocalIni)
+	{
+		if (-not $Target.IsSource -or $Target.Lane -ne '901' -or (Join-Path $Target.OfficePath 'System.ini') -ine $Target.IniPath) { throw 'Invalid legacy local source path.' }
+	}
+	else
+	{
+		# Recheck the TER route at execution, including follow-up. Never guess a machine.
+		$ter = [System.IO.File]::ReadAllText($Target.TerPath, [System.Text.Encoding]::Default)
+		$routes = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
+		if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER mapping changed; refusing deployment.' }
+	}
 	$path = $Target.IniPath
 	$encoding = [System.Text.Encoding]::GetEncoding(28591)
 	$bytes = [System.IO.File]::ReadAllBytes($path)
@@ -30,6 +38,12 @@ function Invoke_Tax_Legacy_Lane
 			if ($seen.ContainsKey($key)) { throw "Duplicate legacy field: $key" }
 			$seen[$key] = $true
 			$read = Edit_Tax_Legacy_Ini -Text $text -Section $mapped.Section -Key $mapped.Key
+			# Prevent a stale local preview from overwriting a newer manual edit.
+			if ($Target.IsSource -and [string]$read.Value -cne [string]$change.Expected)
+			{
+				$Target.State = 'Conflict'
+				throw "Legacy source [$($mapped.Section)] $($mapped.Key) changed since preview."
+			}
 			$snapshot += [pscustomobject]@{ Id = [string]$change.Id; Field = [string]$change.Field; Section = $mapped.Section; Key = $mapped.Key; Before = $read.Value; After = [string]$change.Value; Later = [string]$change.Later }
 		}
 		$Target.Original = $snapshot
