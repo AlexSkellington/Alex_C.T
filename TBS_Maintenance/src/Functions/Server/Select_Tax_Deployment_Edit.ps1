@@ -63,6 +63,19 @@ function Select_Tax_Deployment_Edit
 			$p = $grid.SelectedRows[0].Tag.Plan
 			$lines += "Deployment: $($p.Id) | $($p.Status)"
 			if (-not (Test_Tax_Deployment_Followup -Plan $p)) { $lines += 'One-time deployment; no follow-up.' }
+			if ($p.PSObject.Properties['ProbeEnabled'])
+			{
+				$probeText = if ($p.ProbeEnabled) { "every $($p.ProbeIntervalMinutes) minute(s), for $($p.ProbeDurationMinutes / 60) hour(s) per phase" } else { 'disabled (one attempt per phase)' }
+				$lines += "Probes: $probeText"
+				if ($p.ProbePhase)
+				{
+					$lines += "  Phase: $($p.ProbePhase) | Attempts: $($p.ProbeAttempts)"
+					if ($p.ProbeDeadlineUtc) { $lines += "  Window ends: $(([datetime]$p.ProbeDeadlineUtc).ToLocalTime())" }
+					if ($p.ProbeExhausted) { $lines += '  Window ended; unresolved destinations require review or manual retry.' }
+					elseif ($p.ProbeNextUtc -and $p.ProbeEnabled) { $lines += "  Next eligible probe: $(([datetime]$p.ProbeNextUtc).ToLocalTime())" }
+				}
+			}
+			else { $lines += 'Probes: older schedule (previous retry behavior).' }
 			foreach ($t in $p.Targets) { $lines += "$($t.Name): $($t.State)"; if ($t.LastError) { $lines += "  Error: $($t.LastError)" } }
 		}
 		try
@@ -128,25 +141,27 @@ function Select_Tax_Deployment_Edit
 		}
 		if ($result -eq 'Retry')
 		{
-			if ($selected.Plan.Status -ne 'Pending')
-			{
-				[void][System.Windows.Forms.MessageBox]::Show('Attention indicates a conflict. Automatic retry cannot overwrite conflicting tax values. Review the errors above. A one-time job may be stopped after manual verification.', 'Manual review required', 'OK', 'Warning')
-				return
-			}
-			if ([System.Windows.Forms.MessageBox]::Show('Refresh the scheduled worker and retry all due deployments? Future schedules will not run early.','Retry due work','YesNo','Question') -ne 'Yes') { return }
+			if ([System.Windows.Forms.MessageBox]::Show('Refresh the hidden scheduled worker and retry due work? The selected deployment receives a fresh retry window if it has unresolved due destinations. Conflicts are never overwritten. Future schedules will not run early.','Retry due work','YesNo','Question') -ne 'Yes') { return }
 			$lock = [System.IO.File]::Open((Join-Path $Root 'queue.lock'),'OpenOrCreate','ReadWrite','None')
 			try
 			{
 				# Existing Host jobs are SYSTEM-based; a Store Server can have only
 				# one pending job and uses the appropriate legacy or SQL account.
+				$current = Import-Clixml -LiteralPath $selected.Path
+				$reopened = Reset_Tax_Probe_Window -Plan $current
 				$activeTargets = @()
 				foreach ($file in @(Get-ChildItem -LiteralPath $Jobs -Filter '*.xml' -File))
 				{
-					$current = Import-Clixml -LiteralPath $file.FullName
-					if ($current.Status -eq 'Pending') { $activeTargets += @($current.Targets) }
+					$existing = if ($file.FullName -ieq $selected.Path) { $current } else { Import-Clixml -LiteralPath $file.FullName }
+					if ($existing.Status -eq 'Pending') { $activeTargets += @($existing.Targets) }
 				}
-				if (-not $activeTargets.Count) { throw 'No pending deployments remain.' }
+				if (-not $activeTargets.Count) { throw 'No retryable pending work remains. Review conflicting or completed destinations.' }
 				Register_Tax_Deployment_Worker -Root $Root -Targets $activeTargets
+				if ($reopened)
+				{
+					Save_Tax_Deployment_State -Path $selected.Path -State $current
+					Write_Log "Tax deployment $($current.Id) retry window restarted." 'green'
+				}
 			}
 			finally { $lock.Dispose() }
 			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop

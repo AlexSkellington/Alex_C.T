@@ -67,7 +67,7 @@ function Show_Tax_Deployment_Manager
 		$dialog.Text = if ($legacyOnly) { "Tax Deployment Manager - Legacy Store ($store)" } else { "Tax Deployment Manager - $role mode ($store)" }
 		if ($editing) { $dialog.Text = 'Edit scheduled deployment - ' + $oldPlan.Id }
 		$dialog.StartPosition = 'CenterScreen'
-		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 650)
+		$dialog.ClientSize = [System.Drawing.Size]::new(1000, 686)
 		$dialog.FormBorderStyle = 'FixedDialog'
 		$dialog.MaximizeBox = $false
 		$dialog.Font = [System.Drawing.Font]::new('Segoe UI', 10)
@@ -191,11 +191,13 @@ function Show_Tax_Deployment_Manager
 				if (-not $legacyOnly -and @($remote | Where-Object { $_.IniPath }).Count) { $routeMode.SelectedIndex = 1 }
 			}
 		}
+		# A separate optional retry policy applies to every effective deployment phase.
+		$probeControls = New_Tax_Probe_Controls -Form $dialog -X 16 -Y 478 -Plan $oldPlan
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
 		$status.ReadOnly = $true
 		$status.ScrollBars = 'Vertical'
-		$status.SetBounds(16, 478, 968, 107)
+		$status.SetBounds(16, 516, 968, 105)
 		$dialog.Controls.Add($status)
 		$refresh = {
 			$lines = @()
@@ -208,6 +210,12 @@ function Show_Tax_Deployment_Manager
 						$p = Import-Clixml -LiteralPath $job.FullName
 						$lines += "$($p.Id) | $($p.Status) | Activation: $(([datetime]$p.StartUtc).ToLocalTime())"
 						if (Test_Tax_Deployment_Followup -Plan $p) { $lines += "  Follow-up: $(([datetime]$p.EndUtc).ToLocalTime()) ($($p.RestoreMode))" }
+						if ($p.PSObject.Properties['ProbeEnabled'])
+						{
+							$probeText = if ($p.ProbeEnabled) { "every $($p.ProbeIntervalMinutes) min, for $($p.ProbeDurationMinutes / 60) h per phase" } else { 'disabled' }
+							$lines += "  Probes: $probeText"
+							if ($p.ProbeExhausted) { $lines += '  Probe window ended with unresolved destinations.' }
+						}
 						foreach ($t in $p.Targets) { $lines += "  $($t.Name): $($t.State) $($t.LastError)" }
 					}
 					catch { $lines += "Unreadable job: $($job.Name)" }
@@ -218,25 +226,25 @@ function Show_Tax_Deployment_Manager
 		& $refresh
 		$refreshButton = New-Object System.Windows.Forms.Button
 		$refreshButton.Text = 'Refresh history'
-		$refreshButton.SetBounds(16, 600, 155, 34)
+		$refreshButton.SetBounds(16, 636, 155, 34)
 		$refreshButton.Add_Click({ & $refresh })
 		$dialog.Controls.Add($refreshButton)
 		$editButton = New-Object System.Windows.Forms.Button
 		$editButton.Text = 'Manage deployments'
-		$editButton.SetBounds(182, 600, 245, 34)
+		$editButton.SetBounds(182, 636, 245, 34)
 		$editButton.DialogResult = 'Retry'
 		$editButton.Visible = -not $editing
 		$dialog.Controls.Add($editButton)
 		$cancel = New-Object System.Windows.Forms.Button
 		$cancel.Text = 'Close'
 		$cancel.DialogResult = 'Cancel'
-		$cancel.SetBounds(824, 600, 160, 34)
+		$cancel.SetBounds(824, 636, 160, 34)
 		$dialog.CancelButton = $cancel
 		$dialog.Controls.Add($cancel)
 		$submit = New-Object System.Windows.Forms.Button
 		$submit.Text = if ($editing) { 'Review changes' } else { 'Review deployment' }
 		$submit.DialogResult = 'OK'
-		$submit.SetBounds(628, 600, 186, 34)
+		$submit.SetBounds(628, 636, 186, 34)
 		$dialog.Controls.Add($submit)
 		$sync = {
 			$startPicker.Enabled = ($mode.SelectedIndex -in @(1, 3))
@@ -281,6 +289,7 @@ function Show_Tax_Deployment_Manager
 		$startUtc = $schedule.StartUtc
 		$endUtc = $schedule.EndUtc
 		$restoreMode = $schedule.RestoreMode
+		$probePolicy = New_Tax_Probe_Policy -Enabled $probeControls.Enabled.Checked -IntervalMinutes ([int]$probeControls.Interval.Value) -DurationHours $probeControls.Hours.Value
 		if ($restoreMode -eq 'None') { foreach ($c in $changes) { $c.Later = $null } }
 		if (Test_Tax_Deployment_Followup -Plan $schedule)
 		{
@@ -422,6 +431,11 @@ function Show_Tax_Deployment_Manager
 			}
 		}
 		$preview = @(Get_Tax_Deployment_Preview -Schedule $schedule -Targets $targets -Changes $changes -Fields $fields)
+		if ($probePolicy.ProbeEnabled)
+		{
+			$preview += '', "Repeated probes: every $($probePolicy.ProbeIntervalMinutes) minute(s), for $($probePolicy.ProbeDurationMinutes / 60) hour(s) per phase. Only unresolved destinations are retried. Runs hidden."
+		}
+		else { $preview += '', 'Repeated probes disabled: one attempt per phase. Runs hidden.' }
 		$queueTargets = @($targets | Where-Object { $_.PSObject.Properties['QueuePath'] -and $_.QueuePath })
 		if ($queueTargets.Count)
 		{
@@ -490,7 +504,7 @@ function Show_Tax_Deployment_Manager
 		Register_Tax_Deployment_Worker -Root $root -Targets $targets
 		$taskName = 'TBS Tax Deployment Manager'
 		$jobId = if ($editing) { $oldPlan.Id } else { [guid]::NewGuid().ToString('N') }
-		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms }
+		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms; ProbeEnabled = $probePolicy.ProbeEnabled; ProbeIntervalMinutes = $probePolicy.ProbeIntervalMinutes; ProbeDurationMinutes = $probePolicy.ProbeDurationMinutes; ProbePhase = ''; ProbeFirstUtc = $null; ProbeNextUtc = $null; ProbeDeadlineUtc = $null; ProbeExhausted = $false; ProbeAttempts = 0 }
 		if ($editing)
 		{
 			Save_Tax_Deployment_Edit -Path $EditSelection.Path -ExpectedHash $EditSelection.Hash -Plan $plan -EditMode Full -Root $root
