@@ -20,6 +20,8 @@
 #  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
 #  [NEW]  Independent Host store schedules can coexist with separate activation and follow-up
 #         dates. Store-only jobs leave Host SQL/master unchanged and protect reserved stores.
+#  [NEW]  Edit saved tax schedules, including activation, follow-up, fields and destinations before
+#         activation; edit remaining follow-up after activation. Prior revisions are backed up.
 #  [FIX]  Default Host deployment to selected stores; require explicit Host SQL selection.
 #         Identify reserved destinations before confirmation without changing existing jobs.
 #  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.

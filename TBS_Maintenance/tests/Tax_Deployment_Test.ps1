@@ -259,4 +259,43 @@ try
 	if ($baselineRow.F3062 -ne 17) { throw 'Independent payload changed its source baseline' }
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+# Edits keep the job ID and audit backup, and reject a stale revision.
+. (Join-Path $src 'Get_Tax_Deployment_Edit_Mode.ps1')
+. (Join-Path $src 'Save_Tax_Deployment_Edit.ps1')
+. (Join-Path $src 'Update_Tax_Active_Followup.ps1')
+$editRoot = Join-Path $env:TEMP ('tbs-tax-edit-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $editRoot 'Jobs') -ItemType Directory -Force
+	$path = Join-Path $editRoot 'Jobs\edit.xml'
+	$target = [pscustomobject]@{Store='014';State='Pending';Original=@();IniPath=''}
+	$plan = [pscustomobject]@{Id='edit';Status='Pending';StartUtc=[datetime]::UtcNow.AddHours(1);EndUtc=[datetime]::UtcNow.AddHours(2);RestoreMode='Original';Targets=@($target);Changes=@([pscustomobject]@{Id='1';Field='F3062';Value='18';Later='17'});SmsPayload='';SmsActivationPayload='';SmsPayloadPhase=''}
+	Save_Tax_Deployment_State -Path $path -State $plan
+	$hash = (Get-FileHash -LiteralPath $path).Hash
+	if ((Get_Tax_Deployment_Edit_Mode $plan) -ne 'Full') { throw 'Untouched deployment must be fully editable' }
+	$plan.StartUtc = $plan.StartUtc.AddMinutes(10)
+	$plan.Targets[0].Store = '025'
+	$plan.Changes[0].Value = '19'
+	Save_Tax_Deployment_Edit -Path $path -ExpectedHash $hash -Plan $plan -EditMode Full -Root $editRoot
+	$saved = Import-Clixml -LiteralPath $path
+	if ($saved.Id -ne 'edit' -or $saved.StartUtc -ne $plan.StartUtc -or $saved.Targets[0].Store -ne '025' -or $saved.Changes[0].Value -ne '19') { throw 'Full schedule edit not persisted' }
+	$rejected = $false
+	try { Save_Tax_Deployment_Edit -Path $path -ExpectedHash $hash -Plan $plan -EditMode Full -Root $editRoot } catch { $rejected = $true }
+	if (-not $rejected) { throw 'Stale edit accepted' }
+	$plan.StartUtc = [datetime]::UtcNow.AddMinutes(-1)
+	$target.State = 'Captured'
+	if ((Get_Tax_Deployment_Edit_Mode $plan) -ne 'ReadOnly') { throw 'Partially applied job editable' }
+	$target.State = 'Activated'
+	$target.Original = @([pscustomobject]@{Id='1';Field='F3062';Before=[decimal]17;After=[decimal]19;Later=[decimal]17})
+	Save_Tax_Deployment_State -Path $path -State $plan
+	$hash = (Get-FileHash -LiteralPath $path).Hash
+	$updated = Update_Tax_Active_Followup -Plan (Import-Clixml -LiteralPath $path) -Mode Custom -EndUtc ([datetime]::UtcNow.AddHours(3)) -Values @{'1/F3062'='16'} -Types @{}
+	Save_Tax_Deployment_Edit -Path $path -ExpectedHash $hash -Plan $updated -EditMode FollowUp -Root $editRoot
+	$updated = Import-Clixml -LiteralPath $path
+	if ($updated.Targets[0].Original[0].Before -ne 17 -or $updated.Targets[0].Original[0].After -ne 19 -or $updated.Targets[0].Original[0].Later -ne 16) { throw 'Active follow-up damaged original snapshot' }
+	if (@(Get-ChildItem -Path (Join-Path $editRoot 'Backups') -Filter '*.xml' -Recurse -File).Count -ne 2) { throw 'Schedule audit revisions missing' }
+	$updated = Update_Tax_Active_Followup -Plan $updated -Mode None -EndUtc ([datetime]::UtcNow) -Values @{} -Types @{}
+	if ($updated.Status -ne 'Completed' -or $updated.EndUtc -or $updated.Targets[0].State -ne 'Done') { throw 'Remove follow-up failed' }
+}
+finally { Remove-Item -LiteralPath $editRoot -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment tests passed'
