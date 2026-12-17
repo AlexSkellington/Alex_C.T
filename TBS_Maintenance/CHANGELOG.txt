@@ -18,6 +18,8 @@
 #  [FIX]  Older Store Servers without dbo.TAX_DET use local System.ini directly; no tax SQL
 #         table or Tax_Det_Load.sql is required for the legacy-only route.
 #  [NEW]  Persistent scheduled worker, job history, conflict protection and regression tests.
+#  [NEW]  Independent Host store schedules can coexist with separate activation and follow-up
+#         dates. Store-only jobs leave Host SQL/master unchanged and protect reserved stores.
 #  [FIX]  Repeated tool runs no longer lose identical GUI/file log lines for 120 seconds.
 #         Duplicate suppression is now opt-in; repeated lane/scale/backoffice pings are tested.
 #  [NOTE] Native SMS publication does not verify remote consumption. Legacy INI tasks require

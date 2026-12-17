@@ -134,11 +134,20 @@ function Show_Tax_Deployment_Manager
 		if ($legacyOnly) { $lanes.Checked = $true }
 		$lanes.Add_CheckedChanged({ $routeMode.Enabled = ($lanes.Checked -and -not $legacyOnly) })
 		$dialog.Controls.Add($routeMode)
+		# Host store-specific jobs must not implicitly change the shared Host tax table.
+		$includeHost = New-Object System.Windows.Forms.CheckBox
+		$includeHost.Text = 'Also update Host SQL and master load'
+		$includeHost.SetBounds(610, 447, 365, 24)
+		$includeHost.Visible = ($role -eq 'Host')
+		$includeHost.Enabled = $false
+		$includeHost.Checked = $false
+		$lanes.Add_CheckedChanged({ $includeHost.Enabled = ($role -eq 'Host' -and $lanes.Checked) })
+		$dialog.Controls.Add($includeHost)
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
 		$status.ReadOnly = $true
 		$status.ScrollBars = 'Vertical'
-		$status.SetBounds(16, 460, 968, 125)
+		$status.SetBounds(16, 478, 968, 107)
 		$dialog.Controls.Add($status)
 		$refresh = {
 			$lines = @()
@@ -149,7 +158,8 @@ function Show_Tax_Deployment_Manager
 					try
 					{
 						$p = Import-Clixml -LiteralPath $job.FullName
-						$lines += "$($p.Id) | $($p.Status) | $($p.StartUtc)"
+						$lines += "$($p.Id) | $($p.Status) | Activation: $(([datetime]$p.StartUtc).ToLocalTime())"
+						if ($p.EndUtc) { $lines += "  Follow-up: $(([datetime]$p.EndUtc).ToLocalTime()) ($($p.RestoreMode))" }
 						foreach ($t in $p.Targets) { $lines += "  $($t.Name): $($t.State) $($t.LastError)" }
 					}
 					catch { $lines += "Unreadable job: $($job.Name)" }
@@ -252,6 +262,7 @@ function Show_Tax_Deployment_Manager
 				if ($c.Field -ne 'F3061' -and $v -and $v -notmatch '^[+-]?\d+(?:\.\d+)?$') { throw "Invalid numeric value: $($c.Field)." }
 			}
 		}
+		$independentSms = $null
 		# A legacy Store has no SQL tax table or required master tax load. Its local
 		# System.ini is the source and first target; selected lanes use their own snapshots.
 		if ($legacyOnly)
@@ -272,6 +283,20 @@ function Show_Tax_Deployment_Manager
 			$remoteTargets = @(Select_Tax_Host_Stores -ConnectionString $cs -HostStore $store -SmsFile:$native -OfficePath $script:OfficePath | Where-Object { $null -ne $_ })
 			if (-not $remoteTargets.Count) { return }
 			$targets += $remoteTargets
+			if (-not $includeHost.Checked)
+			{
+				# A store-only deployment reserves only the selected stores. Native mode
+				# snapshots the reviewed Host rows; direct SQL snapshots each remote store.
+				$targets = @($remoteTargets)
+				if ($native)
+				{
+					$template = [System.IO.File]::ReadAllText($load, [System.Text.Encoding]::GetEncoding(1252))
+					$independentSms = New_Tax_Store_Snapshot -Data $data -Changes $changes -Template $template -RestoreMode $restoreMode
+					# Validate both payloads now, before registering any scheduled job.
+					$null = New_Tax_Store_Payload -Snapshot $independentSms -Phase Activate
+					if ($endUtc) { $null = New_Tax_Store_Payload -Snapshot $independentSms -Phase $restoreMode }
+				}
+			}
 		}
 		elseif ($lanes.Checked -and ($legacyOnly -or $routeMode.SelectedIndex -eq 1))
 		{
@@ -310,6 +335,10 @@ function Show_Tax_Deployment_Manager
 		if ($queueTargets.Count)
 		{
 			$preview += '', 'Native SMS: full Host TAX_DET load with ADDRPL will be queued; existing matching store rows may be replaced. Delivery is not verified remotely.'
+			if ($independentSms)
+			{
+				$preview += 'Store-only schedule: Host SQL and master load remain unchanged. Full payload and original follow-up are based on the Host values reviewed now, not the receiving store or a later Host configuration.'
+			}
 			if ($endUtc)
 			{
 				$preview += 'Follow-up: publish the effective Host load at the second date. Restore original means original Host values, not individual store values. SMS transport may delay remote application.'
@@ -332,7 +361,11 @@ function Show_Tax_Deployment_Manager
 				$preview += 'Each INI target has its own original snapshot. Blank values remain empty. The task runs as the logged-on administrator. No lane SQL update or XF file is sent.'
 				foreach ($t in $legacyTargets) { $preview += $t.IniPath }
 			}
-			else { $preview += '', 'Direct SQL draft; remote store lanes and file-only targets are not deployed.' }
+			else
+			{
+				$preview += '', 'Direct SQL: selected targets are updated with per-target snapshots.'
+				if ($role -eq 'Host' -and -not @($targets | Where-Object { $_.IsSource }).Count) { $preview += 'Store-only schedule: Host SQL and master load remain unchanged.' }
+			}
 		}
 		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
 
@@ -353,11 +386,12 @@ function Show_Tax_Deployment_Manager
 		foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File))
 		{
 			$p = Import-Clixml -LiteralPath $job.FullName
-			if ($p.Status -in @('Pending', 'Attention')) { throw 'A deployment is pending or needs attention. Resolve it before creating another plan.' }
+			$reason = Get_Tax_Deployment_Conflict -Targets $targets -Existing $p -Role $role
+			if ($reason) { throw $reason }
 		}
 		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
 		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
+		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'New_Tax_Store_Payload', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
 		{
 			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
 		}
@@ -380,7 +414,7 @@ function Show_Tax_Deployment_Manager
 		{
 			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
 		}
-		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = '' }
+		$plan = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N'); StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms }
 		Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan
 		$lock.Dispose()
 		$lock = $null
