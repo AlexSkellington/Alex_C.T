@@ -202,4 +202,55 @@ try
 	if (@(Get-ChildItem -Path (Join-Path $root 'Backups') -Filter '*.ini' -File -Recurse).Count -ne 2) { throw 'Legacy-only backups missing' }
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+# Independent Host schedules: two different stores may overlap without a Host write.
+. (Join-Path $src 'New_Tax_Store_Snapshot.ps1')
+. (Join-Path $src 'New_Tax_Store_Payload.ps1')
+. (Join-Path $src 'Get_Tax_Deployment_Conflict.ps1')
+$old = [pscustomobject]@{ Id='existing'; Status='Pending'; Targets=@([pscustomobject]@{Store='999';IsSource=$true},[pscustomobject]@{Store='014';IsSource=$false}) }
+$other = [pscustomobject]@{Store='025';IsSource=$false}
+if (Get_Tax_Deployment_Conflict -Targets @($other) -Existing $old -Role Host) { throw 'Unrelated store blocked by existing job' }
+if (-not (Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='014';IsSource=$false}) -Existing $old -Role Host)) { throw 'Duplicate store reservation not blocked' }
+if (-not (Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='999';IsSource=$true}) -Existing $old -Role Host)) { throw 'Shared Host reservation not blocked' }
+$baselineRow = [pscustomobject]@{ F3060=1; F253=[datetime]'2026-12-08T04:12:00'; F3061='Tax 1'; F3062=[decimal]17; F3063=[decimal]0.1; F3064=[decimal]0.005; F3065=$null; F3066=$true; F3067=0; F3068=21; F3069=22; F3070=23 }
+$baseline = [pscustomobject]@{ Rows=@($baselineRow); Types=@{F3062=[decimal]} }
+$snapA = New_Tax_Store_Snapshot -Data $baseline -Changes @([pscustomobject]@{Id='1';Field='F3062';Value='18';Later='17'}) -Template $template -RestoreMode Original
+$snapB = New_Tax_Store_Snapshot -Data $baseline -Changes @([pscustomobject]@{Id='1';Field='F3062';Value='19';Later='16'}) -Template $template -RestoreMode Custom
+$root = Join-Path $env:TEMP ('tbs-tax-multi-' + [guid]::NewGuid().ToString('N'))
+try
+{
+	$null = New-Item -Path (Join-Path $root 'Jobs') -ItemType Directory -Force
+	foreach ($store in @('014','025'))
+	{
+		$folder = Join-Path $root ('XF' + $store + '901')
+		$null = New-Item -Path $folder -ItemType Directory
+		$target = [pscustomobject]@{ Name="Store $store"; Store=$store; IsSource=$false; ConnectionString=''; LoadPath=''; QueuePath=(Join-Path $folder 'Tax_Det_Load.sql'); State='Pending'; Original=@(); LastError='' }
+		$snapshot = if ($store -eq '014') { $snapA } else { $snapB }
+		$restore = if ($store -eq '014') { 'Original' } else { 'Custom' }
+		$plan = [pscustomobject]@{ Id=$store; StartUtc=[datetime]::UtcNow.AddMinutes(-1); EndUtc=[datetime]::UtcNow.AddHours(1); RestoreMode=$restore; Status='Pending'; Targets=@($target); Changes=@(); IndependentSms=$snapshot; SmsPayload=''; SmsPayloadPhase=''; SmsActivationPayload='' }
+		Save_Tax_Deployment_State -Path (Join-Path $root "Jobs\$store.xml") -State $plan
+	}
+	Invoke_Tax_Deployment_Job -Root $root
+	$a = Import-Clixml -LiteralPath (Join-Path $root 'Jobs\014.xml')
+	$b = Import-Clixml -LiteralPath (Join-Path $root 'Jobs\025.xml')
+	if ($a.Targets[0].State -ne 'ActivationQueued' -or $b.Targets[0].State -ne 'ActivationQueued') { throw 'Both independent stores must activate in one worker pass' }
+	if (-not ([System.IO.File]::ReadAllText($a.Targets[0].QueuePath).Contains("'Tax 1',18,")) -or -not ([System.IO.File]::ReadAllText($b.Targets[0].QueuePath).Contains("'Tax 1',19,"))) { throw 'Independent activation payloads crossed' }
+	$a.EndUtc = [datetime]::UtcNow.AddSeconds(-1)
+	Save_Tax_Deployment_State -Path (Join-Path $root 'Jobs\014.xml') -State $a
+	Invoke_Tax_Deployment_Job -Root $root
+	$a = Import-Clixml -LiteralPath (Join-Path $root 'Jobs\014.xml')
+	$b = Import-Clixml -LiteralPath (Join-Path $root 'Jobs\025.xml')
+	if ($a.Status -ne 'QueuedUnverified' -or $b.Targets[0].State -ne 'ActivationQueued') { throw 'Independent follow-up disturbed another store' }
+	if (-not ([System.IO.File]::ReadAllText($a.Targets[0].QueuePath).Contains("'Tax 1',17,")) -or -not ([System.IO.File]::ReadAllText($b.Targets[0].QueuePath).Contains("'Tax 1',19,"))) { throw 'Independent original payload failed' }
+	$b.EndUtc = [datetime]::UtcNow.AddSeconds(-1)
+	Save_Tax_Deployment_State -Path (Join-Path $root 'Jobs\025.xml') -State $b
+	Invoke_Tax_Deployment_Job -Root $root
+	$b = Import-Clixml -LiteralPath (Join-Path $root 'Jobs\025.xml')
+	if ($b.Status -ne 'QueuedUnverified' -or -not ([System.IO.File]::ReadAllText($b.Targets[0].QueuePath).Contains("'Tax 1',16,"))) { throw 'Independent custom follow-up failed' }
+	foreach ($p in @($a,$b))
+	{
+		if ([System.IO.File]::GetAttributes($p.Targets[0].QueuePath) -band [System.IO.FileAttributes]::Archive) { throw 'Independent follow-up archive bit was not cleared' }
+	}
+	if ($baselineRow.F3062 -ne 17) { throw 'Independent payload changed its source baseline' }
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Tax deployment tests passed'

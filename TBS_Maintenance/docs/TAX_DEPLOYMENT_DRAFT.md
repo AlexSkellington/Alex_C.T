@@ -1,6 +1,6 @@
 # Tax Deployment Manager (draft, not for production)
  
-Server Tools > Schedule > Tax Deployment Manager. Supports editing existing TAX_DET fields on a store server or Host (HOSTSQL or legacy store 999 / STORESQL), immediate or scheduled activation, and optional original/custom follow-up. State, worker, backups and logs live under Scripts/Tax_Deployment. One pending plan at a time. A SYSTEM task checks every minute. The original snapshot is per target, captured at activation. SQL targets are verified after update; master load template is preserved.
+Server Tools > Schedule > Tax Deployment Manager. Supports editing existing TAX_DET fields on a store server or Host (HOSTSQL or legacy store 999 / STORESQL), immediate or scheduled activation, and optional original/custom follow-up. State, worker, backups and logs live under Scripts/Tax_Deployment. Multiple independent Host store plans; Store Server mode retains one pending plan. A SYSTEM task checks every minute. The original snapshot is per target, captured at activation. SQL targets are verified after update; master load template is preserved.
 
 ## Release blockers
 
@@ -20,3 +20,7 @@ Store Server mode offers Legacy System.ini (sales/receiving tax) as an explicit 
 Legacy field mapping: F3062 Rate, F3063 Start, F3064 Round, F3066 VAT, F3067 AddOn, F3068 TlzTxb, F3069 TlzTax. Sales IDs 1..7 map to TAX1..7; receiving IDs 11..16 map to RECTAX1..6 based on the supplied examples. Description, ByLine and Exempt TLZ are SQL-only until an INI equivalent is verified. Unmapped selections are rejected before scheduling. Existing blank values remain distinct from missing keys. Unrelated tax-table breakpoint settings are preserved.
 
 On a Store Server where SQL specifically reports missing dbo.TAX_DET (208), the manager uses existing local System.ini tax sections for its preview and updates that local INI plus any selected lane INIs. No tax table or master tax load is required in this mode. Other SQL failures still stop rather than silently changing routes. Existing SQL and Host behavior are unchanged.
+
+## Independent Host store schedules
+
+When selected stores are included, the new Also update Host SQL and master load checkbox is off by default. Store-only native jobs freeze the complete reviewed Host TAX_DET baseline and typed edits in their own journal; each phase generates a timestamped ADDRPL payload independently. Original follow-up uses that reviewed baseline, not a remote store snapshot. Direct SQL store-only jobs capture each store's original values. Distinct stores may have pending jobs concurrently, including while an earlier Host-mutating job is pending. A pending/attention job reserves its selected stores and any shared Host write; overlapping reservations are rejected even if planned dates differ. Existing jobs retain their original behavior. The worker processes all due jobs and isolates job errors. Existing pending job editing/cancellation is not included. Remote SMS consumption still needs live validation.
