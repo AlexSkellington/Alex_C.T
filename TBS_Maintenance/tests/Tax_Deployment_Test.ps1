@@ -210,7 +210,13 @@ $old = [pscustomobject]@{ Id='existing'; Status='Pending'; Targets=@([pscustomob
 $other = [pscustomobject]@{Store='025';IsSource=$false}
 if (Get_Tax_Deployment_Conflict -Targets @($other) -Existing $old -Role Host) { throw 'Unrelated store blocked by existing job' }
 if (-not (Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='014';IsSource=$false}) -Existing $old -Role Host)) { throw 'Duplicate store reservation not blocked' }
-if (-not (Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='999';IsSource=$true}) -Existing $old -Role Host)) { throw 'Shared Host reservation not blocked' }
+$hostConflict = Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='999';IsSource=$true}) -Existing $old -Role Host
+if ($hostConflict -notmatch 'leave Update Host SQL and master load unchecked') { throw 'Shared Host reservation or corrective guidance missing' }
+$storeConflict = Get_Tax_Deployment_Conflict -Targets @([pscustomobject]@{Store='014';IsSource=$false}) -Existing $old -Role Host
+if ($storeConflict -notmatch '^Store 014 is reserved') { throw 'Specific store reservation not identified' }
+# Source-level guard: default selected-store mode must not implicitly select Host.
+$managerText = [System.IO.File]::ReadAllText((Join-Path $src 'Show_Tax_Deployment_Manager.ps1'))
+if (-not $managerText.Contains('if ($legacyOnly -or $role -eq ''Host'') { $lanes.Checked = $true }') -or -not $managerText.Contains('$includeHost.Checked = $false') -or -not $managerText.Contains('-not $lanes.Checked -and -not $includeHost.Checked')) { throw 'Explicit Host destination defaults missing' }
 $baselineRow = [pscustomobject]@{ F3060=1; F253=[datetime]'2026-12-08T04:12:00'; F3061='Tax 1'; F3062=[decimal]17; F3063=[decimal]0.1; F3064=[decimal]0.005; F3065=$null; F3066=$true; F3067=0; F3068=21; F3069=22; F3070=23 }
 $baseline = [pscustomobject]@{ Rows=@($baselineRow); Types=@{F3062=[decimal]} }
 $snapA = New_Tax_Store_Snapshot -Data $baseline -Changes @([pscustomobject]@{Id='1';Field='F3062';Value='18';Later='17'}) -Template $template -RestoreMode Original

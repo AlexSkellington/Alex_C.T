@@ -119,7 +119,7 @@ function Show_Tax_Deployment_Manager
 		$endPicker.SetBounds(340, 415, 250, 30)
 		$dialog.Controls.Add($endPicker)
 		$lanes = New-Object System.Windows.Forms.CheckBox
-		$lanes.Text = if ($role -eq 'Host') { 'Include selected stores' } else { 'Include selected lanes' }
+		$lanes.Text = if ($role -eq 'Host') { 'Deploy to selected stores' } else { 'Include selected lanes' }
 		$lanes.SetBounds(610, 375, 360, 30)
 		$dialog.Controls.Add($lanes)
 		$routeMode = New-Object System.Windows.Forms.ComboBox
@@ -130,18 +130,20 @@ function Show_Tax_Deployment_Manager
 		$routeMode.SelectedIndex = 0
 		$routeMode.SetBounds(610, 415, 360, 30)
 		$routeMode.Visible = $true
-		$routeMode.Enabled = $false
-		if ($legacyOnly) { $lanes.Checked = $true }
+		# Host scheduling defaults to selected stores, never an implicit Host write.
+		if ($legacyOnly -or $role -eq 'Host') { $lanes.Checked = $true }
+		$routeMode.Enabled = ($lanes.Checked -and -not $legacyOnly)
 		$lanes.Add_CheckedChanged({ $routeMode.Enabled = ($lanes.Checked -and -not $legacyOnly) })
 		$dialog.Controls.Add($routeMode)
 		# Host store-specific jobs must not implicitly change the shared Host tax table.
 		$includeHost = New-Object System.Windows.Forms.CheckBox
-		$includeHost.Text = 'Also update Host SQL and master load'
+		$includeHost.Text = 'Update Host SQL and master load'
 		$includeHost.SetBounds(610, 447, 365, 24)
 		$includeHost.Visible = ($role -eq 'Host')
-		$includeHost.Enabled = $false
+		$includeHost.Enabled = ($role -eq 'Host')
 		$includeHost.Checked = $false
-		$lanes.Add_CheckedChanged({ $includeHost.Enabled = ($role -eq 'Host' -and $lanes.Checked) })
+		# Both destinations are independent. For Host-only, explicitly tick Host
+		# and untick stores; unticking stores alone must not write the Host.
 		$dialog.Controls.Add($includeHost)
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
@@ -194,6 +196,11 @@ function Show_Tax_Deployment_Manager
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $dialog }
 		if ($dialog.ShowDialog() -ne 'OK') { return }
 		[void]$grid.EndEdit()
+		if ($role -eq 'Host' -and -not $lanes.Checked -and -not $includeHost.Checked)
+		{
+			[void][System.Windows.Forms.MessageBox]::Show('No deployment destinations selected. Reopen the manager and select stores, Host SQL, or both. Nothing was scheduled.', 'Select destinations', 'OK', 'Information')
+			return
+		}
 		$changes = @()
 		foreach ($row in $grid.Rows)
 		{
@@ -327,6 +334,21 @@ function Show_Tax_Deployment_Manager
 				$route = if ($script:LaneProtocols[$lane] -eq 'Named Pipes') { $info.NamedPipesConnStr } else { $info.TcpConnStr }
 				if (-not $route) { throw "Lane $lane has no SQL route." }
 				$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; State = 'Pending'; Original = @(); LastError = '' }
+			}
+		}
+		# Check reservations before showing the final confirmation. Repeat this
+		# check under the queue lock below to protect against concurrent scheduling.
+		if (Test-Path -LiteralPath $jobs)
+		{
+			foreach ($job in @(Get-ChildItem -LiteralPath $jobs -Filter '*.xml' -File))
+			{
+				$existing = Import-Clixml -LiteralPath $job.FullName
+				$reason = Get_Tax_Deployment_Conflict -Targets $targets -Existing $existing -Role $role
+				if ($reason)
+				{
+					[void][System.Windows.Forms.MessageBox]::Show($reason, 'Deployment destination reserved', 'OK', 'Information')
+					return
+				}
 			}
 		}
 		$preview = @("Targets: $($targets.Name -join ', ')", "Activation: $($startUtc.ToLocalTime())", "Follow-up: $restoreMode $endUtc", '', 'Changes:')
