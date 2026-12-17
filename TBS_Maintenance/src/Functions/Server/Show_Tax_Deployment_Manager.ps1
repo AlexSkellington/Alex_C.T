@@ -199,6 +199,13 @@ function Show_Tax_Deployment_Manager
 		$status.ScrollBars = 'Vertical'
 		$status.SetBounds(16, 516, 968, 105)
 		$dialog.Controls.Add($status)
+		# Default to the same active set as Manage deployments. The optional history
+		# view is read-only; cancelled and completed journals remain available for audit.
+		$showHistory = New-Object System.Windows.Forms.CheckBox
+		$showHistory.Text = 'Show history'
+		$showHistory.SetBounds(440, 636, 175, 34)
+		$showHistory.Checked = $false
+		$dialog.Controls.Add($showHistory)
 		$refresh = {
 			$lines = @()
 			if (Test-Path -LiteralPath $jobs)
@@ -208,27 +215,31 @@ function Show_Tax_Deployment_Manager
 					try
 					{
 						$p = Import-Clixml -LiteralPath $job.FullName
-						$lines += "$($p.Id) | $($p.Status) | Activation: $(([datetime]$p.StartUtc).ToLocalTime())"
-						if (Test_Tax_Deployment_Followup -Plan $p) { $lines += "  Follow-up: $(([datetime]$p.EndUtc).ToLocalTime()) ($($p.RestoreMode))" }
-						if ($p.PSObject.Properties['ProbeEnabled'])
-						{
-							$probeText = if ($p.ProbeEnabled) { "every $($p.ProbeIntervalMinutes) min, for $($p.ProbeDurationMinutes / 60) h per phase" } else { 'disabled' }
-							$lines += "  Probes: $probeText"
-							if ($p.ProbeExhausted) { $lines += '  Probe window ended with unresolved destinations.' }
-						}
-						foreach ($t in $p.Targets) { $lines += "  $($t.Name): $($t.State) $($t.LastError)" }
+						$lines += @(Get_Tax_Deployment_Display_Lines -Plan $p -IncludeHistory:$showHistory.Checked)
 					}
 					catch { $lines += "Unreadable job: $($job.Name)" }
 				}
 			}
-			$status.Lines = [string[]]$lines
+			if (-not $lines.Count)
+			{
+				$lines = if ($showHistory.Checked) { @('No deployment history.') } else { @('No active deployments.') }
+			}
+			# Do not reset the selection or scrollbar when a timer finds no change.
+			$newText = $lines -join [Environment]::NewLine
+			if ($status.Text -cne $newText) { $status.Text = $newText }
 		}
+		$showHistory.Add_CheckedChanged({ & $refresh })
 		& $refresh
 		$refreshButton = New-Object System.Windows.Forms.Button
-		$refreshButton.Text = 'Refresh history'
+		$refreshButton.Text = 'Refresh status'
 		$refreshButton.SetBounds(16, 636, 155, 34)
 		$refreshButton.Add_Click({ & $refresh })
 		$dialog.Controls.Add($refreshButton)
+		# The WinForms timer runs on the UI thread and never launches another worker.
+		$statusTimer = New-Object System.Windows.Forms.Timer
+		$statusTimer.Interval = 5000
+		$statusTimer.Add_Tick({ & $refresh })
+		$statusTimer.Start()
 		$editButton = New-Object System.Windows.Forms.Button
 		$editButton.Text = 'Manage deployments'
 		$editButton.SetBounds(182, 636, 245, 34)
@@ -259,6 +270,7 @@ function Show_Tax_Deployment_Manager
 		& $sync
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $dialog }
 		$dialogResult = $dialog.ShowDialog()
+		$statusTimer.Stop()
 		if ($dialogResult -eq 'Retry' -and -not $editing)
 		{
 			$selectedEdit = Select_Tax_Deployment_Edit -Jobs $jobs -Root $root
@@ -532,6 +544,7 @@ function Show_Tax_Deployment_Manager
 	{
 		if ($lock) { $lock.Dispose() }
 		if ($conn) { $conn.Dispose() }
+		if ($statusTimer) { $statusTimer.Stop(); $statusTimer.Dispose() }
 		if ($dialog) { $dialog.Dispose() }
 	}
 }
