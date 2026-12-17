@@ -5,7 +5,7 @@
 
 function Select_Tax_Deployment_Edit
 {
-	param ([string]$Jobs)
+	param ([string]$Jobs, [string]$Root)
 	$entries = @()
 	if (Test-Path -LiteralPath $Jobs)
 	{
@@ -28,11 +28,11 @@ function Select_Tax_Deployment_Edit
 		return
 	}
 	$form = New-Object System.Windows.Forms.Form
-	$form.Text = 'Edit scheduled deployment'
+	$form.Text = 'Manage tax deployments'
 	$form.StartPosition = 'CenterScreen'
-	$form.ClientSize = [System.Drawing.Size]::new(940, 450)
+	$form.ClientSize = [System.Drawing.Size]::new(1020, 600)
 	$grid = New-Object System.Windows.Forms.DataGridView
-	$grid.SetBounds(12, 12, 916, 375)
+	$grid.SetBounds(12, 12, 996, 255)
 	$grid.ReadOnly = $true
 	$grid.AllowUserToAddRows = $false
 	$grid.AllowUserToDeleteRows = $false
@@ -44,28 +44,115 @@ function Select_Tax_Deployment_Edit
 	foreach ($entry in $entries)
 	{
 		$p = $entry.Plan
-		$end = if ($p.EndUtc) { ([datetime]$p.EndUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { 'None' }
+		$end = if (Test_Tax_Deployment_Followup -Plan $p) { ([datetime]$p.EndUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { 'None' }
 		$i = $grid.Rows.Add([object[]]@($p.Id, ($p.Targets.Name -join ', '), ([datetime]$p.StartUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss'), $end, $p.Status, $entry.EditMode))
 		$grid.Rows[$i].Tag = $entry
 	}
 	$form.Controls.Add($grid)
+	$details = New-Object System.Windows.Forms.TextBox
+	$details.SetBounds(12, 280, 996, 245)
+	$details.Multiline = $true
+	$details.ReadOnly = $true
+	$details.ScrollBars = 'Both'
+	$details.WordWrap = $false
+	$form.Controls.Add($details)
+	$showDetails = {
+		$lines = @()
+		if ($grid.SelectedRows.Count)
+		{
+			$p = $grid.SelectedRows[0].Tag.Plan
+			$lines += "Deployment: $($p.Id) | $($p.Status)"
+			if (-not (Test_Tax_Deployment_Followup -Plan $p)) { $lines += 'One-time deployment; no follow-up.' }
+			foreach ($t in $p.Targets) { $lines += "$($t.Name): $($t.State)"; if ($t.LastError) { $lines += "  Error: $($t.LastError)" } }
+		}
+		try
+		{
+			$task = Get-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
+			$info = Get-ScheduledTaskInfo -TaskName $task.TaskName -ErrorAction Stop
+			$lines += '', "Worker: $($task.State) | Last run: $($info.LastRunTime) | Last result: $($info.LastTaskResult)", "Next run: $($info.NextRunTime) | Account: $($task.Principal.UserId)"
+		}
+		catch { $lines += '', "Worker status unavailable: $($_.Exception.Message)" }
+		$details.Lines = [string[]]$lines
+	}
+	$grid.Add_SelectionChanged({ & $showDetails })
 	$ok = New-Object System.Windows.Forms.Button
 	$ok.Text = 'Edit selected'
 	$ok.DialogResult = 'OK'
-	$ok.SetBounds(610, 400, 150, 34)
+	$ok.SetBounds(690, 548, 150, 34)
 	$form.AcceptButton = $ok
 	$form.Controls.Add($ok)
 	$cancel = New-Object System.Windows.Forms.Button
 	$cancel.Text = 'Cancel'
 	$cancel.DialogResult = 'Cancel'
-	$cancel.SetBounds(772, 400, 150, 34)
+	$cancel.SetBounds(850, 548, 150, 34)
 	$form.CancelButton = $cancel
 	$form.Controls.Add($cancel)
+	$retry = New-Object System.Windows.Forms.Button
+	$retry.Text = 'Retry due work'
+	$retry.DialogResult = 'Retry'
+	$retry.SetBounds(12, 548, 160, 34)
+	$form.Controls.Add($retry)
+	$stop = New-Object System.Windows.Forms.Button
+	$stop.Text = 'Cancel / stop selected'
+	$stop.DialogResult = 'Abort'
+	$stop.SetBounds(184, 548, 220, 34)
+	$form.Controls.Add($stop)
+	& $showDetails
 	try
 	{
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $form }
-		if ($form.ShowDialog() -ne 'OK' -or -not $grid.SelectedRows.Count) { return }
+		$result = $form.ShowDialog()
+		if ($result -notin @('OK','Retry','Abort') -or -not $grid.SelectedRows.Count) { return }
 		$selected = $grid.SelectedRows[0].Tag
+		if ($result -eq 'Abort')
+		{
+			$action = Get_Tax_Deployment_Stop_Mode -Plan $selected.Plan
+			if ($action -eq 'Blocked')
+			{
+				[void][System.Windows.Forms.MessageBox]::Show('This temporary deployment may already have applied changes. Its restoration cannot be abandoned. Retry due work or edit the remaining follow-up if activation is complete.', 'Restoration protected', 'OK', 'Warning')
+				return
+			}
+			$warning = if ($action -eq 'Cancel') { 'Cancel this untouched deployment? No tax changes have been recorded; the existing journal will be preserved.' } else { 'Stop ALL remaining work for this one-time deployment? Changes may already have been applied or files queued. This does not undo or recall them. Confirm only after verifying the affected destinations. A journal backup will be kept.' }
+			if ([System.Windows.Forms.MessageBox]::Show($warning,'Confirm deployment cancellation','YesNo','Warning') -ne 'Yes') { return }
+			$lock = [System.IO.File]::Open((Join-Path $Root 'queue.lock'),'OpenOrCreate','ReadWrite','None')
+			try
+			{
+				$current = Import-Clixml -LiteralPath $selected.Path
+				$current.Status = if ($action -eq 'Cancel') { 'Cancelled' } else { 'Stopped' }
+				$current | Add-Member -NotePropertyName StoppedUtc -NotePropertyValue ([datetime]::UtcNow) -Force
+				Save_Tax_Deployment_Edit -Path $selected.Path -ExpectedHash $selected.Hash -Plan $current -EditMode $action -Root $Root
+				Write_Log "Tax deployment $($current.Id) $($current.Status). Journal retained; reservation released." 'green'
+			}
+			finally { $lock.Dispose() }
+			return
+		}
+		if ($result -eq 'Retry')
+		{
+			if ($selected.Plan.Status -ne 'Pending')
+			{
+				[void][System.Windows.Forms.MessageBox]::Show('Attention indicates a conflict. Automatic retry cannot overwrite conflicting tax values. Review the errors above. A one-time job may be stopped after manual verification.', 'Manual review required', 'OK', 'Warning')
+				return
+			}
+			if ([System.Windows.Forms.MessageBox]::Show('Refresh the scheduled worker and retry all due deployments? Future schedules will not run early.','Retry due work','YesNo','Question') -ne 'Yes') { return }
+			$lock = [System.IO.File]::Open((Join-Path $Root 'queue.lock'),'OpenOrCreate','ReadWrite','None')
+			try
+			{
+				# Existing Host jobs are SYSTEM-based; a Store Server can have only
+				# one pending job and uses the appropriate legacy or SQL account.
+				$activeTargets = @()
+				foreach ($file in @(Get-ChildItem -LiteralPath $Jobs -Filter '*.xml' -File))
+				{
+					$current = Import-Clixml -LiteralPath $file.FullName
+					if ($current.Status -eq 'Pending') { $activeTargets += @($current.Targets) }
+				}
+				if (-not $activeTargets.Count) { throw 'No pending deployments remain.' }
+				Register_Tax_Deployment_Worker -Root $Root -Targets $activeTargets
+			}
+			finally { $lock.Dispose() }
+			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
+			Write_Log 'Tax deployment worker refreshed and requested to run. Check history for results.' 'green'
+			return
+		}
 		if ($selected.EditMode -eq 'ReadOnly')
 		{
 			[void][System.Windows.Forms.MessageBox]::Show('This deployment is partially applied or needs attention. Editing is blocked to preserve its recovery data.', 'Deployment needs review', 'OK', 'Warning')

@@ -170,7 +170,7 @@ function Show_Tax_Deployment_Manager
 				$matching[0].Cells[[string]$change.Field].Value = [string]$change.Value
 			}
 			$startPicker.Value = ([datetime]$oldPlan.StartUtc).ToLocalTime()
-			if ($oldPlan.EndUtc)
+			if (Test_Tax_Deployment_Followup -Plan $oldPlan)
 			{
 				$endPicker.Value = ([datetime]$oldPlan.EndUtc).ToLocalTime()
 				$mode.SelectedIndex = if ($startPicker.Value -gt (Get-Date)) { 3 } else { 2 }
@@ -207,7 +207,7 @@ function Show_Tax_Deployment_Manager
 					{
 						$p = Import-Clixml -LiteralPath $job.FullName
 						$lines += "$($p.Id) | $($p.Status) | Activation: $(([datetime]$p.StartUtc).ToLocalTime())"
-						if ($p.EndUtc) { $lines += "  Follow-up: $(([datetime]$p.EndUtc).ToLocalTime()) ($($p.RestoreMode))" }
+						if (Test_Tax_Deployment_Followup -Plan $p) { $lines += "  Follow-up: $(([datetime]$p.EndUtc).ToLocalTime()) ($($p.RestoreMode))" }
 						foreach ($t in $p.Targets) { $lines += "  $($t.Name): $($t.State) $($t.LastError)" }
 					}
 					catch { $lines += "Unreadable job: $($job.Name)" }
@@ -222,7 +222,7 @@ function Show_Tax_Deployment_Manager
 		$refreshButton.Add_Click({ & $refresh })
 		$dialog.Controls.Add($refreshButton)
 		$editButton = New-Object System.Windows.Forms.Button
-		$editButton.Text = 'Edit scheduled deployment'
+		$editButton.Text = 'Manage deployments'
 		$editButton.SetBounds(182, 600, 245, 34)
 		$editButton.DialogResult = 'Retry'
 		$editButton.Visible = -not $editing
@@ -240,8 +240,12 @@ function Show_Tax_Deployment_Manager
 		$dialog.Controls.Add($submit)
 		$sync = {
 			$startPicker.Enabled = ($mode.SelectedIndex -in @(1, 3))
-			$restore.Enabled = ($mode.SelectedIndex -ge 2)
+			$restore.Enabled = ($mode.SelectedIndex -in @(2, 3))
 			$endPicker.Enabled = $restore.Enabled
+			# Hide disabled dates to avoid the appearance of a scheduled follow-up.
+			$startPicker.Visible = $startPicker.Enabled
+			$restore.Visible = $restore.Enabled
+			$endPicker.Visible = $endPicker.Enabled
 		}
 		$mode.Add_SelectedIndexChanged({ & $sync })
 		& $sync
@@ -249,7 +253,7 @@ function Show_Tax_Deployment_Manager
 		$dialogResult = $dialog.ShowDialog()
 		if ($dialogResult -eq 'Retry' -and -not $editing)
 		{
-			$selectedEdit = Select_Tax_Deployment_Edit -Jobs $jobs
+			$selectedEdit = Select_Tax_Deployment_Edit -Jobs $jobs -Root $root
 			if ($selectedEdit) { Show_Tax_Deployment_Manager -EditSelection $selectedEdit }
 			return
 		}
@@ -272,15 +276,14 @@ function Show_Tax_Deployment_Manager
 			}
 		}
 		if (-not $changes.Count) { throw 'No tax fields were changed.' }
-		$startUtc = if ($mode.SelectedIndex -in @(1, 3)) { $startPicker.Value.ToUniversalTime() } else { [datetime]::UtcNow }
-		if ($mode.SelectedIndex -in @(1, 3) -and $startUtc -le [datetime]::UtcNow) { throw 'Select a future activation time.' }
-		$endUtc = $null
-		$restoreMode = 'None'
-		if ($mode.SelectedIndex -ge 2)
+		# Disabled controls cannot accidentally supply dates or restoration values.
+		$schedule = New_Tax_Deployment_Schedule -Mode $mode.SelectedIndex -Start $startPicker.Value -End $endPicker.Value -FollowupMode $restore.SelectedIndex
+		$startUtc = $schedule.StartUtc
+		$endUtc = $schedule.EndUtc
+		$restoreMode = $schedule.RestoreMode
+		if ($restoreMode -eq 'None') { foreach ($c in $changes) { $c.Later = $null } }
+		if (Test_Tax_Deployment_Followup -Plan $schedule)
 		{
-			$endUtc = $endPicker.Value.ToUniversalTime()
-			if ($endUtc -le $startUtc) { throw 'Follow-up must be later than activation.' }
-			$restoreMode = if ($restore.SelectedIndex -eq 0) { 'Original' } else { 'Custom' }
 			if ($restoreMode -eq 'Custom')
 			{
 				$follow = New-Object System.Windows.Forms.Form
@@ -418,15 +421,15 @@ function Show_Tax_Deployment_Manager
 				}
 			}
 		}
-		$preview = @("Targets: $($targets.Name -join ', ')", "Activation: $($startUtc.ToLocalTime())", "Follow-up: $restoreMode $endUtc", '', 'Changes:')
-		foreach ($c in $changes) { $preview += "Tax $($c.Id) $($fields[$c.Field]): [$($c.Expected)] -> [$($c.Value)] (follow-up: [$($c.Later)])" }
+		$preview = @(Get_Tax_Deployment_Preview -Schedule $schedule -Targets $targets -Changes $changes -Fields $fields)
 		$queueTargets = @($targets | Where-Object { $_.PSObject.Properties['QueuePath'] -and $_.QueuePath })
 		if ($queueTargets.Count)
 		{
 			$preview += '', 'Native SMS: full Host TAX_DET load with ADDRPL will be queued; existing matching store rows may be replaced. Delivery is not verified remotely.'
 			if ($independentSms)
 			{
-				$preview += 'Store-only schedule: Host SQL and master load remain unchanged. Full payload and original follow-up are based on the Host values reviewed now, not the receiving store or a later Host configuration.'
+				$preview += 'Store-only schedule: Host SQL and master load remain unchanged. The full payload uses the Host values reviewed now.'
+				if (Test_Tax_Deployment_Followup -Plan $schedule) { $preview += 'Original restoration uses those reviewed Host values, not the receiving store values.' }
 			}
 			if ($endUtc)
 			{
@@ -484,31 +487,8 @@ function Show_Tax_Deployment_Manager
 		{
 			if ((Get-FileHash -LiteralPath $EditSelection.Path -Algorithm SHA256).Hash -ne $EditSelection.Hash -or (Get_Tax_Deployment_Edit_Mode -Plan (Import-Clixml -LiteralPath $EditSelection.Path)) -ne 'Full') { throw 'Deployment changed while editing. Reopen it; no edits were saved.' }
 		}
-		$workerPath = Join-Path $root 'Tax_Deployment_Worker.ps1'
-		$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-		foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Get_Tax_Deployment_Phase', 'New_Tax_Store_Payload', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
-		{
-			$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
-		}
-		$workerText += 'Invoke_Tax_Deployment_Job -Root $Root'
-		[System.IO.File]::WriteAllText($workerPath, $workerText, [System.Text.Encoding]::ASCII)
-		$action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $workerPath + '"')
-		$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-		$boot = New-ScheduledTaskTrigger -AtStartup
-		$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+		Register_Tax_Deployment_Worker -Root $root -Targets $targets
 		$taskName = 'TBS Tax Deployment Manager'
-		# Legacy UNC access uses the interactive administrator, matching the BAT's /IT behavior.
-		if (@($targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath }).Count)
-		{
-			$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-			$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-			$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
-			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $logon) -Settings $settings -Principal $principal -Force
-		}
-		else
-		{
-			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
-		}
 		$jobId = if ($editing) { $oldPlan.Id } else { [guid]::NewGuid().ToString('N') }
 		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms }
 		if ($editing)
@@ -518,9 +498,14 @@ function Show_Tax_Deployment_Manager
 		else { Save_Tax_Deployment_State -Path (Join-Path $jobs ($plan.Id + '.xml')) -State $plan }
 		$lock.Dispose()
 		$lock = $null
-		Start-ScheduledTask -TaskName $taskName
 		$verb = if ($editing) { 'updated' } else { 'queued' }
-		Write_Log "Tax deployment $($plan.Id) $verb. Review history for verified results." 'green'
+		Write_Log "Tax deployment $($plan.Id) $verb. The schedule is saved; destination changes are not yet verified." 'green'
+		try { Start-ScheduledTask -TaskName $taskName -ErrorAction Stop }
+		catch
+		{
+			Write_Log "Schedule saved, but the worker could not start: $($_.Exception.Message). Use Manage deployments to retry." 'red'
+			[void][System.Windows.Forms.MessageBox]::Show('The schedule was saved, but the worker could not start. Use Manage deployments > Retry due work. Do not create a duplicate job.', 'Worker start failed', 'OK', 'Warning')
+		}
 	}
 	catch
 	{
