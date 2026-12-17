@@ -9,7 +9,7 @@ function Get_Tax_Deployment_Conflict
 {
 	param ([object[]]$Targets, $Existing, [string]$Role)
 	if ($Existing.Status -notin @('Pending','Attention')) { return }
-	if ($Role -ne 'Host') { return "Existing deployment $($Existing.Id) is pending or needs attention on this Store Server." }
+	if ($Role -ne 'Host') { return "Deployment $($Existing.Id) is $($Existing.Status) on this Store Server. Open Manage deployments to see failed destinations, retry due work, edit, or safely cancel/stop the existing plan. No new deployment was created." }
 	foreach ($target in $Targets)
 	{
 		foreach ($old in $Existing.Targets)

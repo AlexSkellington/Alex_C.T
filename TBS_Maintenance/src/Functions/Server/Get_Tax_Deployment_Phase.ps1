@@ -12,7 +12,10 @@ function Get_Tax_Deployment_Phase
 		$Plan,
 		[datetime]$NowUtc = [datetime]::UtcNow
 	)
-	if ($Plan.EndUtc -and $NowUtc -ge ([datetime]$Plan.EndUtc).ToUniversalTime())
+	# None is authoritative even if an older journal contains a stray end date.
+	if ($Plan.RestoreMode -notin @('None','Original','Custom')) { throw 'Invalid deployment mode.' }
+	if ($Plan.RestoreMode -ne 'None' -and -not (Test_Tax_Deployment_Followup -Plan $Plan)) { throw 'Missing follow-up date.' }
+	if ((Test_Tax_Deployment_Followup -Plan $Plan) -and $NowUtc -ge ([datetime]$Plan.EndUtc).ToUniversalTime())
 	{
 		if ($Plan.RestoreMode -eq 'Original') { return 'Original' }
 		if ($Plan.RestoreMode -eq 'Custom') { return 'Custom' }

@@ -49,6 +49,9 @@ function Invoke_Tax_Deployment_Job
 				if ($plan.Status -ne 'Pending') { continue }
 				$phase = Get_Tax_Deployment_Phase -Plan $plan
 				if ($phase -eq 'Wait') { continue }
+				$hasFollowup = Test_Tax_Deployment_Followup -Plan $plan
+				# One-time jobs must never wait on an unused restoration date.
+				if ($plan.RestoreMode -eq 'None') { $plan.EndUtc = $null }
 
 				# Independent native store jobs freeze their own reviewed baseline. Generate
 				# and persist the effective phase once, before publishing any destination.
@@ -80,10 +83,15 @@ function Invoke_Tax_Deployment_Job
 					if ($target.PSObject.Properties['QueuePath'] -and $target.QueuePath)
 					{
 						# A temporary activation remains open until the follow-up has been published.
-						if ($phase -eq 'Activate' -and $target.State -eq 'ActivationQueued') { continue }
+						if ($phase -eq 'Activate' -and $target.State -eq 'ActivationQueued')
+						{
+							# Recover older one-time journals that were left waiting for an unused follow-up.
+							if (-not $hasFollowup) { $target.State = 'Queued' }
+							continue
+						}
 						$source = @($plan.Targets | Where-Object { $_.IsSource -and $_.LoadPath })
 						if (-not $independent -and $source.Count -ne 1) { throw 'Native SMS requires one verified Host source.' }
-						$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+						$required = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
 						if (-not $independent -and $source[0].State -eq 'Conflict')
 						{
 							$target.State = 'Conflict'
@@ -113,7 +121,7 @@ function Invoke_Tax_Deployment_Job
 								# Supersede only the exact activation payload from this same plan, never
 								# a different pending SMS file. An already transferred file cannot be recalled.
 								$result = Publish_Tax_Sms_File -Path $target.QueuePath -Content $plan.SmsPayload -BackupDirectory $backupDir -PreviousContent $previous
-								$target.State = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'ActivationQueued' } else { 'Queued' }
+								$target.State = if ($phase -eq 'Activate' -and $hasFollowup) { 'ActivationQueued' } else { 'Queued' }
 								$target.LastError = "$phase SMS file published; remote SQL not verified."
 								& $log ($plan.Id + ' ' + $target.Name + ': ' + $phase + ' ' + $result + ' ' + $target.QueuePath)
 							}
@@ -126,7 +134,11 @@ function Invoke_Tax_Deployment_Job
 						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
 						continue
 					}
-					if ($phase -eq 'Activate' -and $target.State -eq 'Activated') { continue }
+					if ($phase -eq 'Activate' -and $target.State -eq 'Activated')
+					{
+						if (-not $hasFollowup) { $target.State = 'Done' }
+						continue
+					}
 					if ($phase -eq 'Original' -and $target.State -eq 'Pending')
 					{
 						# A target never touched by activation has nothing to restore.
@@ -142,7 +154,7 @@ function Invoke_Tax_Deployment_Job
 						{
 							$master = @($plan.Targets | Where-Object { $_.IsSource -and $_.Store -eq $target.Store })
 							if ($master.Count -ne 1) { throw 'A legacy lane must have exactly one local source.' }
-							$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+							$required = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
 							if ($master[0].State -ne $required) { continue }
 						}
 						try
@@ -162,7 +174,7 @@ function Invoke_Tax_Deployment_Job
 					{
 						$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store })
 						if ($master.Count -ne 1) { throw 'A lane must have exactly one selected master.' }
-						$required = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+						$required = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
 						if ($master[0].State -ne $required) { continue }
 					}
 
@@ -316,7 +328,7 @@ function Invoke_Tax_Deployment_Job
 						}
 						$tx.Commit()
 						$committed = $true
-						$target.State = if ($phase -eq 'Activate' -and $plan.EndUtc) { 'Activated' } else { 'Done' }
+						$target.State = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
 						$target.LastError = ''
 						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
 						& $log ($plan.Id + ' ' + $target.Name + ' ' + $phase + ': SQL verified and committed.')
@@ -355,7 +367,7 @@ function Invoke_Tax_Deployment_Job
 
 				# A conflict must not prevent other activated targets from being restored on time.
 				$finalPhase = Get_Tax_Deployment_Phase -Plan $plan
-				if (-not $plan.EndUtc -or $finalPhase -ne 'Activate')
+				if (-not $hasFollowup -or $finalPhase -ne 'Activate')
 				{
 					# Lanes blocked by a permanently conflicting master require manual attention.
 					foreach ($target in @($plan.Targets | Where-Object { -not $_.IsSource -and -not $_.LoadPath -and -not ($_.PSObject.Properties['QueuePath'] -and $_.QueuePath) -and $_.State -notin @('Done', 'Skipped', 'Conflict', 'Queued') }))
