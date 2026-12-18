@@ -5,6 +5,21 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v2.8.3  -  2026-12-17
+#  SQL instance discovery: probed, fallback-chained, never stale
+# ===================================================================================================
+#
+#  [NEW]  Resolve_Sql_Connection (Core): ordered candidates (SMSStart.ini server -> Startup.ini
+#         DBSERVER -> local aliases -> registry-installed instances) probed with a 3 s timeout; the
+#         first one that opens with the store database wins and EVERY consumer uses that connection,
+#         so boxes whose inis name a renamed/unreachable instance (store renumbers, SQL 2022
+#         rebuilds) still work instead of "server was not found".
+#  [FIX]  SMSStart.ini resolved with the same STORE/TER scoring as WIN.INI; a stale
+#         INFO_<oldstore>901_SMSStart.ini no longer wins by enumeration order.
+#  [FIX]  Tax Deployment Manager turns an unreachable SQL server into a clear message instead of a
+#         raw stack dump (the SQL 208 legacy TAX_DET fallback is unchanged).
+
+# ===================================================================================================
 #  v2.8.2  -  2026-12-17
 #  Tax Deployment Manager
 # ===================================================================================================

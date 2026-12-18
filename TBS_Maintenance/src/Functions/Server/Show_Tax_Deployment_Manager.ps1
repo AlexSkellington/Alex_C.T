@@ -38,7 +38,19 @@ function Show_Tax_Deployment_Manager
 				if ($ex -is [System.Data.SqlClient.SqlException] -and $ex.Number -eq 208 -and $ex.Message -match 'dbo\.TAX_DET') { $missingTable = $true; break }
 				$ex = $ex.InnerException
 			}
-			if ($role -ne 'Store' -or -not $missingTable) { throw }
+			if ($role -ne 'Store' -or -not $missingTable)
+			{
+				# Unreachable server / auth problem: report it as a clear message, not a raw stack dump.
+				$sqlEx = $null
+				$scanEx = $_.Exception
+				while ($scanEx)
+				{
+					if ($scanEx -is [System.Data.SqlClient.SqlException]) { $sqlEx = $scanEx; break }
+					$scanEx = $scanEx.InnerException
+				}
+				if ($sqlEx) { throw "SQL Server is unreachable from this machine: $($sqlEx.Message). The SMSStart/Startup.ini instance name for this store may not resolve here; fix the ini or the host alias, then retry." }
+				throw
+			}
 			$legacyOnly = $true
 			$iniText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($localIni))
 			$data = Get_Tax_Legacy_Data -Text $iniText
