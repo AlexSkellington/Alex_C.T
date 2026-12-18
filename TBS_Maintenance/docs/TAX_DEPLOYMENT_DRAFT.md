@@ -17,11 +17,13 @@ Server Tools > Schedule > Tax Deployment Manager. Supports editing existing TAX_
 
 Store Server mode with the Direct SQL (LANESQL) route: a selected lane whose current protocol
 is not TCP or Named Pipes (SQL File, Offline or unknown) has no direct SQL route today, so it
-is delivered through the store's native SMS XF queue instead (the Host-mode mechanism): the
-regenerated ADDRPL master load is published after the store source verifies, and the target
-stays Queued/unverified. This is fire-and-forget: no remote acknowledgement, cannot be recalled
-once the lane consumed it, and remote lane propagation remains unverified. TCP/Named-Pipes
-lanes keep direct SQL.
+is delivered through the native SMS mechanism instead: the regenerated ADDRPL master load is
+published into that lane's OWN outbound folder (Office\XF<store><lane>) after the store source
+verifies, and the target stays Queued/unverified. XF<store>901 is the server-processing folder
+(XF<store>999 the Host), so a 901 copy never reaches a lane; only the lane-numbered folder
+delivers. This is fire-and-forget: no remote acknowledgement, cannot be recalled once the lane
+consumed it, and remote lane propagation remains unverified. TCP/Named-Pipes lanes keep direct
+SQL.
 
 ## Legacy lane option
 

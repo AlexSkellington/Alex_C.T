@@ -19,8 +19,9 @@
 #  [FIX]  Tax Deployment Manager turns an unreachable SQL server into a clear message instead of a
 #         raw stack dump (the SQL 208 legacy TAX_DET fallback is unchanged).
 #  [NEW]  Store mode: selected lanes on the SQL File/Offline protocol (no TCP/Named Pipes route)
-#         fall back to the native SMS XF copy (the Host-mode mechanism) instead of failing; the
-#         preview warns that this delivery is unverified and cannot be recalled once consumed.
+#         fall back to a native SMS copy into each lane's own Office\XF<store><lane> folder
+#         (XF<store>901 is the server-processing folder and never reaches a lane); the preview
+#         warns the delivery is unverified and cannot be recalled once consumed.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
