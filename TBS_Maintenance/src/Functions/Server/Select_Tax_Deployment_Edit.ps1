@@ -110,12 +110,17 @@ function Select_Tax_Deployment_Edit
 	$stop.DialogResult = 'Abort'
 	$stop.SetBounds(184, 548, 220, 34)
 	$form.Controls.Add($stop)
+	$runNow = New-Object System.Windows.Forms.Button
+	$runNow.Text = 'Deploy now (rebaseline)'
+	$runNow.DialogResult = 'RunNow'
+	$runNow.SetBounds(416, 548, 262, 34)
+	$form.Controls.Add($runNow)
 	& $showDetails
 	try
 	{
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $form }
 		$result = $form.ShowDialog()
-		if ($result -notin @('OK','Retry','Abort') -or -not $grid.SelectedRows.Count) { return }
+		if ($result -notin @('OK','Retry','Abort','RunNow') -or -not $grid.SelectedRows.Count) { return }
 		$selected = $grid.SelectedRows[0].Tag
 		if ($result -eq 'Abort')
 		{
@@ -162,6 +167,45 @@ function Select_Tax_Deployment_Edit
 					Save_Tax_Deployment_State -Path $selected.Path -State $current
 					Write_Log "Tax deployment $($current.Id) retry window restarted." 'green'
 				}
+			}
+			finally { $lock.Dispose() }
+			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
+			Write_Log 'Tax deployment worker refreshed and requested to run. Check history for results.' 'green'
+			return
+		}
+		if ($result -eq 'RunNow')
+		{
+			$warning = 'Deploy now re-reads the CURRENT live tax values, adopts them as this deployment''s baseline (clearing a stale-preview conflict) and makes the job due immediately; the hidden worker is refreshed and started. Unresolved destinations are retried. Continue?'
+			if ([System.Windows.Forms.MessageBox]::Show($warning,'Deploy now','YesNo','Question') -ne 'Yes') { return }
+			$lock = [System.IO.File]::Open((Join-Path $Root 'queue.lock'),'OpenOrCreate','ReadWrite','None')
+			try
+			{
+				$current = Import-Clixml -LiteralPath $selected.Path
+				if ($current.Status -notin @('Pending','Attention')) { throw 'Only pending or attention deployments can run now.' }
+				$current | Add-Member -NotePropertyName Rebaseline -NotePropertyValue $true -Force
+				$current.Status = 'Pending'
+				$current | Add-Member -NotePropertyName ProbeExhausted -NotePropertyValue $false -Force
+				$current | Add-Member -NotePropertyName ProbePhase -NotePropertyValue '' -Force
+				$current | Add-Member -NotePropertyName ProbeNextUtc -NotePropertyValue $null -Force
+				$current | Add-Member -NotePropertyName ProbeDeadlineUtc -NotePropertyValue $null -Force
+				if ([datetime]$current.StartUtc -gt ([datetime]::UtcNow.AddMinutes(-1))) { $current.StartUtc = ([datetime]::UtcNow.AddMinutes(-1)) }
+				foreach ($t in $current.Targets)
+				{
+					if ($t.State -eq 'Conflict')
+					{
+						$t.State = 'Pending'
+						$t.LastError = 'Re-queued by Deploy now; expected values will be rebaselined against live TAX_DET.'
+					}
+				}
+				$activeTargets = @()
+				foreach ($file in @(Get-ChildItem -LiteralPath $Jobs -Filter '*.xml' -File))
+				{
+					$existing = if ($file.FullName -ieq $selected.Path) { $current } else { Import-Clixml -LiteralPath $file.FullName }
+					if ($existing.Status -eq 'Pending') { $activeTargets += @($existing.Targets) }
+				}
+				Register_Tax_Deployment_Worker -Root $Root -Targets $activeTargets
+				Save_Tax_Deployment_State -Path $selected.Path -State $current
+				Write_Log "Tax deployment $($current.Id) set to run now with a live-value rebaseline." 'green'
 			}
 			finally { $lock.Dispose() }
 			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
