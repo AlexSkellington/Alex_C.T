@@ -35,6 +35,11 @@
 #         XF folder at schedule time; inside the worker a SQL lane that fails more than 3
 #         times is dropped through its own XF folder (ADDRPL, unverified, Queued). SQL lane
 #         targets carry XFFolder from schedule time.
+#  [NEW]  VAT-inclusive stores: optional per-deployment checkbox (remembered per store) that,
+#         after the tax commits, rescales stored prices (ROUND(current / old * new, 2)) and
+#         emits the ADDRPL store-price batch (FINSTORE_BAT + HEADER_BAT) with the manual
+#         script's guards; window follows the deployment (open-ended without follow-up);
+#         test-top and preview supported; retries every tick until done.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
