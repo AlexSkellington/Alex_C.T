@@ -112,14 +112,16 @@ function Select_Tax_Deployment_Edit
 	$form.Controls.Add($stop)
 	$runNow = New-Object System.Windows.Forms.Button
 	$runNow.Text = 'Deploy now (rebaseline)'
-	$runNow.DialogResult = 'RunNow'
 	$runNow.SetBounds(416, 548, 262, 34)
+	$runNow.Add_Click({ $script:TaxDeployRunNow = $true; $form.Close() })
 	$form.Controls.Add($runNow)
 	& $showDetails
 	try
 	{
 		if ($Apply_Modern_Popup_Style) { & $Apply_Modern_Popup_Style $form }
+		$script:TaxDeployRunNow = $false
 		$result = $form.ShowDialog()
+		if ($script:TaxDeployRunNow) { $result = 'RunNow' }
 		if ($result -notin @('OK','Retry','Abort','RunNow') -or -not $grid.SelectedRows.Count) { return }
 		$selected = $grid.SelectedRows[0].Tag
 		if ($result -eq 'Abort')
