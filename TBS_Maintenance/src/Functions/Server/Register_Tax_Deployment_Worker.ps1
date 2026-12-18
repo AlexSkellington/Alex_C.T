@@ -54,6 +54,41 @@ function Register_Tax_Deployment_Worker
 	}
 	else
 	{
-		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force
+		# The SQL worker runs as the Tecnica service account (Windows auth -> SQL
+		# login). SYSTEM is not used: store SQL servers have no login for it. If
+		# those credentials cannot run a task on this machine, fall back to the
+		# logged-on account (interactive Windows auth), same policy as legacy UNC.
+		$primaryUser = 'Tecnica'
+		$primaryPassword = 'TB$upp0rT'
+		$validateName = 'TBS Tax Worker Credential Check'
+		$credentialOk = $false
+		try
+		{
+			$validateAction = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/c exit 0'
+			$validateTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)
+			$null = Register-ScheduledTask -TaskName $validateName -Action $validateAction -Trigger $validateTrigger -Settings $settings -User $primaryUser -Password $primaryPassword -RunLevel Highest -Force
+			$startCheck = Get-Date
+			$null = Start-ScheduledTask -TaskName $validateName
+			$deadline = (Get-Date).AddSeconds(15)
+			do
+			{
+				Start-Sleep -Milliseconds 500
+				$info = Get-ScheduledTaskInfo -TaskName $validateName
+			} while (($info.LastRunTime -eq [datetime]::MinValue -or $info.LastTaskResult -eq 267009) -and (Get-Date) -lt $deadline)
+			$credentialOk = ($info.LastTaskResult -eq 0 -and $info.LastRunTime -ge $startCheck.AddSeconds(-5))
+		}
+		catch { $credentialOk = $false }
+		try { Unregister-ScheduledTask -TaskName $validateName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+		if ($credentialOk)
+		{
+			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $boot) -Settings $settings -User $primaryUser -Password $primaryPassword -RunLevel Highest -Force
+		}
+		else
+		{
+			$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+			$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+			$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+			$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $logon) -Settings $settings -Principal $principal -Force
+		}
 	}
 }

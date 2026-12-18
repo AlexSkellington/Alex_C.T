@@ -22,6 +22,9 @@
 #         fall back to a native SMS copy into each lane's own Office\XF<store><lane> folder
 #         (XF<store>901 is the server-processing folder and never reaches a lane); the preview
 #         warns the delivery is unverified and cannot be recalled once consumed.
+#  [CHG]  The tax worker task no longer runs as SYSTEM (store SQL servers have no login for
+#         it): it runs as the Tecnica service account (Windows auth), falling back to the
+#         logged-on account when those credentials cannot run a task on the machine.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
