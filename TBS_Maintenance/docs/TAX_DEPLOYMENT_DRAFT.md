@@ -13,6 +13,16 @@ Server Tools > Schedule > Tax Deployment Manager. Supports editing existing TAX_
 - Verify runtime target identity, ACL inheritance, task repetition and time-zone/DST handling before release.
 - Run Windows PowerShell 5.1 CI, sandbox UI screenshots and SQL LocalDB tests. Do not merge or release until reviewed.
 
+## File/Offline lane fallback
+
+Store Server mode with the Direct SQL (LANESQL) route: a selected lane whose current protocol
+is not TCP or Named Pipes (SQL File, Offline or unknown) has no direct SQL route today, so it
+is delivered through the store's native SMS XF queue instead (the Host-mode mechanism): the
+regenerated ADDRPL master load is published after the store source verifies, and the target
+stays Queued/unverified. This is fire-and-forget: no remote acknowledgement, cannot be recalled
+once the lane consumed it, and remote lane propagation remains unverified. TCP/Named-Pipes
+lanes keep direct SQL.
+
 ## Legacy lane option
 
 Store Server mode offers Legacy System.ini (sales/receiving tax) as an explicit alternative to LANESQL. It uses local Ter_Load.sql to resolve selected lane UNC paths, edits selected mapped keys in TAX1..7 and RECTAX1..6, snapshots each lane's original values at activation, and supports original/custom follow-up. Local server SQL and master load still update first. The legacy plan uses the current interactive administrator (no password, no execution while logged off), with minute retries and logon catch-up rather than the BAT's hourly 24-hour reassertion. Other modes retain SYSTEM. No lane SQL write or XF publication is performed. Verify actual TER layout, SMB access, System.ini read-back and SMS runtime reload behavior on a test lane.
