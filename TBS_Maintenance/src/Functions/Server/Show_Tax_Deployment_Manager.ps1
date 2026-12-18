@@ -429,7 +429,6 @@ function Show_Tax_Deployment_Manager
 		{
 			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane' -SelectedLanes $priorLanes
 			if (-not $selection -or -not $selection.Lanes) { return }
-			$fileLanes = @()
 			foreach ($lane in $selection.Lanes)
 			{
 				$laneProto = if ($script:LaneProtocols -and $script:LaneProtocols.ContainsKey($lane)) { [string]$script:LaneProtocols[$lane] } else { '' }
@@ -444,16 +443,14 @@ function Show_Tax_Deployment_Manager
 				else
 				{
 					# SQL File / Offline / unknown protocol: no direct SQL route today. Fall back to
-					# the native SMS XF copy (the Host-mode mechanism): fire-and-forget, delivery is
-					# not verified, but the lane still receives the tax when its SMS runs.
-					$fileLanes += $lane
+					# the native SMS copy into the lane's OWN outbound folder (Office\XF<store><lane>):
+					# XF<store>901 is the server-processing folder and never reaches a lane, so only
+					# the lane-numbered folder delivers. Fire-and-forget, delivery not verified.
+					$laneNum = ([int]$lane).ToString('000')
+					$laneFolder = Join-Path $script:OfficePath ("XF{0}{1}" -f $store, $laneNum)
+					if (-not [System.IO.Directory]::Exists($laneFolder)) { throw "Lane $lane has no XF folder ($laneFolder); the native SMS copy cannot be routed." }
+					$targets += [pscustomobject]@{ Name = "Lane $lane via XF copy"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; QueuePath = (Join-Path $laneFolder 'Tax_Det_Load.sql'); State = 'Pending'; Original = @(); LastError = '' }
 				}
-			}
-			if ($fileLanes.Count)
-			{
-				$queue = Get_Tax_Sms_Queue_Path -OfficePath $script:OfficePath -StoreNumber $store
-				if (-not $queue) { throw "Lane(s) $($fileLanes -join ', ') are on the SQL File protocol and the store XF queue path could not be resolved." }
-				$targets += [pscustomobject]@{ Name = "Lane(s) $($fileLanes -join ',') via XF copy"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; QueuePath = $queue; State = 'Pending'; Original = @(); LastError = '' }
 			}
 		}
 		# Check reservations before showing the final confirmation. Repeat this
