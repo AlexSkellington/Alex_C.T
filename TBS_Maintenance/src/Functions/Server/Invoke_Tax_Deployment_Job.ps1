@@ -384,10 +384,30 @@ function Invoke_Tax_Deployment_Job
 								catch { $message += ' MASTER FILE RECOVERY FAILED: ' + $_.Exception.Message; $conflict = $true }
 							}
 						}
+						$previousLastError = $target.LastError
 						$target.LastError = $message
+						$skipErrorLog = $false
+						# A login failure is a one-time server fix, not a transient fault: the worker
+						# task runs as NT AUTHORITY\SYSTEM and the target SQL server has no login for
+						# it. Keep the target retryable (Pending) so the job self-heals once the grant
+						# exists, but log the actionable message once instead of every probe tick.
+						$scanEx = $_.Exception
+						$loginFailed = $false
+						while ($scanEx)
+						{
+							if ($scanEx -is [System.Data.SqlClient.SqlException] -and $scanEx.Message -match 'Login failed for user') { $loginFailed = $true; break }
+							$scanEx = $scanEx.InnerException
+						}
+						if ($loginFailed)
+						{
+							$actionable = 'Login failed for the worker account. The scheduled task runs as NT AUTHORITY\SYSTEM and this SQL server has no login for it. Fix on the target server: CREATE LOGIN [NT AUTHORITY\SYSTEM] FROM WINDOWS; then in the target database CREATE USER [NT AUTHORITY\SYSTEM] FOR LOGIN [NT AUTHORITY\SYSTEM] with SELECT/UPDATE on dbo.TAX_DET. Retries will succeed once the login exists.'
+							if ($previousLastError -ne $actionable) { & $log ($plan.Id + ' ' + $target.Name + ': ' + $actionable) }
+							$skipErrorLog = $true
+							$target.LastError = $actionable
+						}
 						if ($conflict) { $target.State = 'Conflict' }
 						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
-						& $log ($plan.Id + ' ' + $target.Name + ': ' + $message)
+						if (-not $skipErrorLog) { & $log ($plan.Id + ' ' + $target.Name + ': ' + $message) }
 					}
 					finally
 					{
