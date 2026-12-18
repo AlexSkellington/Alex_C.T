@@ -31,6 +31,10 @@
 #  [NEW]  Manage deployments > Deploy now (rebaseline): adopts the current live TAX_DET values
 #         as the deployment baseline (clearing a stale-preview conflict), resets the job to due
 #         and starts the hidden worker immediately, so pending work can be pushed on demand.
+#  [NEW]  Unreachable SQL lanes now fall back in the worker to the lane's own XF folder: the
+#         committed master load (ADDRPL) is published there and the lane parks as Queued
+#         (unverified) instead of burning the retry window. SQL lane targets carry XFFolder
+#         from schedule time.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
