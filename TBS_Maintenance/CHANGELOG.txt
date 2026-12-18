@@ -25,6 +25,9 @@
 #  [CHG]  The tax worker no longer runs as SYSTEM (store SQL servers have no login for it):
 #         Windows auth as the logged-on account is primary, falling back to the Tecnica SQL
 #         login when the logged-on account has no SQL login; the task hosts interactively.
+#  [NEW]  TAX_DET is pumpable through Pump_Tables: static alias 'TAX' for supported SMS
+#         versions and dynamic mode recognizes Tax_Det_Load.sql; the alias cache is
+#         versioned so upgraded builds pick the new entry up instead of a stale static map.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
