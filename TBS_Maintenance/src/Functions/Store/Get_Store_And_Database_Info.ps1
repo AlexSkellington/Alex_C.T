@@ -393,6 +393,42 @@ function Get_Store_And_Database_Info
 			$script:FunctionResults['StoreNameSource'] = 'not found (system.ini / INFO WIN.INI have no usable Name=)'
 		}
 		# ------------------------------------------------------------------------------------------------
+		# Resolve correct SMSStart INI matching Startup.ini STORE/TER (same scoring as WIN.INI above).
+		# A stale sibling from an old store number must not win by enumeration order.
+		# ------------------------------------------------------------------------------------------------
+		if ($SmsStartIniPath -and (Test-Path $SmsStartIniPath) -and $startupStore)
+		{
+			try
+			{
+				$smsDir = Split-Path -Path $SmsStartIniPath -Parent
+				$smsScored = @(
+					foreach ($f in @(Get-ChildItem -LiteralPath $smsDir -Filter 'INFO_*901_SMSStart.ini' -File -ErrorAction SilentlyContinue))
+					{
+						$m = [System.Text.RegularExpressions.Regex]::Match($f.Name, '^INFO_(\d{3})(\d{3})_SMSStart\.ini$')
+						if (-not $m.Success) { continue }
+						$s = $m.Groups[1].Value
+						$t = $m.Groups[2].Value
+						$score = 0
+						if ($startupStore -and $s -eq $startupStore) { $score += 10 }
+						if ($startupTer -and $t -eq $startupTer) { $score += 5 }
+						if (-not $startupTer -and $t -eq '901') { $score += 3 }
+						[PSCustomObject]@{ File = $f; Score = $score; Age = $f.LastWriteTimeUtc }
+					}
+				) | Sort-Object -Property @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'Age'; Descending = $true }
+				$bestSms = $smsScored | Select-Object -First 1
+				if ($bestSms -and $bestSms.Score -gt 0 -and ($bestSms.File.FullName -ne $SmsStartIniPath))
+				{
+					Write_Log "SMSStart.ini '$([System.IO.Path]::GetFileName($SmsStartIniPath))' does not coincide with Startup.ini (STORE=$startupStore TER=$startupTer). Will use '$($bestSms.File.Name)'." "yellow"
+					$SmsStartIniPath = $bestSms.File.FullName
+				}
+			}
+			catch
+			{
+				Write_Log "Error while resolving SMSStart.ini: $($_.Exception.Message)" "yellow"
+			}
+		}
+
+		# ------------------------------------------------------------------------------------------------
 		# Extract SQL Server/Database from SMSStart INI
 		# ------------------------------------------------------------------------------------------------
 		$dbServer = $null
@@ -414,9 +450,12 @@ function Get_Store_And_Database_Info
 		}
 
 		# ------------------------------------------------------------------------------------------------
-		# Fallback: Startup.ini for DBSERVER/DBNAME
+		# Startup.ini DBSERVER/DBNAME: fallback for the values above AND a fallback candidate for the
+		# probed resolver below (e.g. '(LOCAL)' when the SMSStart ini names a dead server)
 		# ------------------------------------------------------------------------------------------------
-		if ((!$dbServer -or !$dbName) -and $StartupIniPath -and (Test-Path $StartupIniPath))
+		$startupServer = $null
+		$startupDb = $null
+		if ($StartupIniPath -and (Test-Path $StartupIniPath))
 		{
 			foreach ($line in Get-Content -LiteralPath $StartupIniPath)
 			{
@@ -425,23 +464,29 @@ function Get_Store_And_Database_Info
 				$parts = $trimmed -split "=", 2
 				$key = $parts[0].Trim()
 				$value = $parts[1].Trim()
-				if (-not $dbServer -and $key -match '^DBSERVER$') { $dbServer = $value }
-				if (-not $dbName -and $key -match '^DBNAME$') { $dbName = $value }
-				if ($dbServer -and $dbName) { break }
+				if (-not $startupServer -and $key -match '^DBSERVER$') { $startupServer = $value }
+				if (-not $startupDb -and $key -match '^DBNAME$') { $startupDb = $value }
+				if ($startupServer -and $startupDb) { break }
 			}
-			if (-not $dbServer) { $dbServer = "localhost" }
-			if (-not $dbName) { $dbName = "STORESQL" }
 		}
+		if (!$dbServer -and $startupServer) { $dbServer = $startupServer }
+		if (!$dbName -and $startupDb) { $dbName = $startupDb }
+		if (-not $dbServer) { $dbServer = "localhost" }
+		if (-not $dbName) { $dbName = "STORESQL" }
 
 		# ------------------------------------------------------------------------------------------------
-		# Finalize connection string
+		# Finalize connection string (probed + fallback-chained by Resolve_Sql_Connection)
 		# ------------------------------------------------------------------------------------------------
 		if ($dbServer -and $dbName)
 		{
-			$script:FunctionResults['DBSERVER'] = $dbServer
+			$iniConnectionString = "Server=$dbServer;Database=$dbName;Integrated Security=True;Encrypt=True;TrustServerCertificate=True;Connect Timeout=5;Application Name=TBS_Maintenance_Script"
+			$resolved = Resolve_Sql_Connection -PrimaryConnectionString $iniConnectionString -FallbackServer $startupServer -Database $dbName
+			$script:FunctionResults['DBSERVER'] = $resolved.Server
 			$script:FunctionResults['DBNAME'] = $dbName
-			$script:FunctionResults['ConnectionString'] =
-			"Server=$dbServer;Database=$dbName;Integrated Security=True;Encrypt=True;TrustServerCertificate=True;Connect Timeout=5;Application Name=TBS_Maintenance_Script"
+			$script:FunctionResults['ConnectionString'] = $resolved.ConnectionString
+			$script:FunctionResults['SqlResolveNote'] = $resolved.Note
+			if ($resolved.Resolved -and $resolved.Server -ne $dbServer) { Write_Log $resolved.Note "yellow" }
+			elseif (-not $resolved.Resolved) { Write_Log $resolved.Note "red" }
 		}
 
 		$script:FunctionResults['StoreInfoParsedAt'] = Get-Date

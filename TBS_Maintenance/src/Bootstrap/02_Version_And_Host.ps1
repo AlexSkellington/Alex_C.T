@@ -13,7 +13,7 @@
 # ===================================================================================================
 
 # Script build version (consult with Alex_C.T before changing this)
-$VersionNumber = "2.8.2"
+$VersionNumber = "2.8.3"
 $VersionDate = "2026-12-17"
 
 $script:StartupT0 = Get-Date
