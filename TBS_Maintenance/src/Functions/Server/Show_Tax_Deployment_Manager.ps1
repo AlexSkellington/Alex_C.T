@@ -205,6 +205,54 @@ function Show_Tax_Deployment_Manager
 		}
 		# A separate optional retry policy applies to every effective deployment phase.
 		$probeControls = New_Tax_Probe_Controls -Form $dialog -X 16 -Y 478 -Plan $oldPlan
+		# VAT-inclusive stores carry the rate only for display; a rate change must also rescale
+		# stored prices as an ADDRPL batch. Remembered per store in Setup_Files.
+		$vatMem = $null
+		try { if (Test-Path -LiteralPath (Join-Path $script:SetupFiles 'Tax_VatInclusive.json')) { $vatMem = Get-Content -LiteralPath (Join-Path $script:SetupFiles 'Tax_VatInclusive.json') -Raw | ConvertFrom-Json } } catch { $vatMem = $null }
+		$vatStoreKey = ([string]$script:FunctionResults['StoreNumber'])
+		$vatCheck = New-Object System.Windows.Forms.CheckBox
+		$vatCheck.Text = 'VAT-inclusive store: recompute store prices (old rate -> new rate)'
+		$vatCheck.SetBounds(16, 514, 360, 30)
+		if ($oldPlan -and $oldPlan.PSObject.Properties['PriceBatch'] -and $oldPlan.PriceBatch -and $oldPlan.PriceBatch.Enabled) { $vatCheck.Checked = $true }
+		elseif ($vatMem -and $vatMem.PSObject.Properties[$vatStoreKey]) { $vatCheck.Checked = [bool]$vatMem.$vatStoreKey }
+		$dialog.Controls.Add($vatCheck)
+		$vatOldLbl = New-Object System.Windows.Forms.Label
+		$vatOldLbl.Text = 'Old'
+		$vatOldLbl.SetBounds(382, 518, 28, 20)
+		$dialog.Controls.Add($vatOldLbl)
+		$vatOld = New-Object System.Windows.Forms.TextBox
+		$vatOld.SetBounds(412, 515, 60, 26)
+		if ($oldPlan -and $oldPlan.PSObject.Properties['PriceBatch'] -and $oldPlan.PriceBatch) { $vatOld.Text = [string]$oldPlan.PriceBatch.OldRate }
+		$dialog.Controls.Add($vatOld)
+		$vatArrow = New-Object System.Windows.Forms.Label
+		$vatArrow.Text = '->'
+		$vatArrow.SetBounds(476, 518, 16, 20)
+		$dialog.Controls.Add($vatArrow)
+		$vatNewLbl = New-Object System.Windows.Forms.Label
+		$vatNewLbl.Text = 'New'
+		$vatNewLbl.SetBounds(494, 518, 28, 20)
+		$dialog.Controls.Add($vatNewLbl)
+		$vatNew = New-Object System.Windows.Forms.TextBox
+		$vatNew.SetBounds(524, 515, 60, 26)
+		if ($oldPlan -and $oldPlan.PSObject.Properties['PriceBatch'] -and $oldPlan.PriceBatch) { $vatNew.Text = [string]$oldPlan.PriceBatch.NewRate }
+		$dialog.Controls.Add($vatNew)
+		$vatDeptLbl = New-Object System.Windows.Forms.Label
+		$vatDeptLbl.Text = 'Dept (blank = most used)'
+		$vatDeptLbl.SetBounds(592, 518, 112, 20)
+		$dialog.Controls.Add($vatDeptLbl)
+		$vatDept = New-Object System.Windows.Forms.TextBox
+		$vatDept.SetBounds(706, 515, 70, 26)
+		$dialog.Controls.Add($vatDept)
+		$vatTopLbl = New-Object System.Windows.Forms.Label
+		$vatTopLbl.Text = 'Test top'
+		$vatTopLbl.SetBounds(784, 518, 52, 20)
+		$dialog.Controls.Add($vatTopLbl)
+		$vatTop = New-Object System.Windows.Forms.NumericUpDown
+		$vatTop.Minimum = 0
+		$vatTop.Maximum = 100000
+		$vatTop.Value = 0
+		$vatTop.SetBounds(838, 515, 50, 26)
+		$dialog.Controls.Add($vatTop)
 		$status = New-Object System.Windows.Forms.TextBox
 		$status.Multiline = $true
 		$status.ReadOnly = $true
@@ -516,6 +564,41 @@ function Show_Tax_Deployment_Manager
 				if ($role -eq 'Host' -and -not @($targets | Where-Object { $_.IsSource }).Count) { $preview += 'Store-only schedule: Host SQL and master load remain unchanged.' }
 			}
 		}
+		# VAT-inclusive price batch settings (validated here, not at the controls)
+		$priceBatch = $null
+		if ($vatCheck.Checked)
+		{
+			$rateField = ''
+			foreach ($c in @($changes)) { if ($c.Field -in @('F3062', 'F3066')) { $rateField = [string]$c.Field; break } }
+			$oldRateTxt = $vatOld.Text.Trim()
+			$newRateTxt = $vatNew.Text.Trim()
+			if (-not $oldRateTxt -and $rateField -and $data)
+			{
+				$srcRow = @($data.Rows | Where-Object { [string]$_.F3060 -eq [string](@($changes | Where-Object { $_.Field -eq $rateField }) | Select-Object -First 1).Id } | Select-Object -First 1)
+				if ($srcRow) { $oldRateTxt = [string]$srcRow[0].$rateField }
+			}
+			if (-not $newRateTxt -and $rateField)
+			{
+				$chg = @($changes | Where-Object { $_.Field -eq $rateField }) | Select-Object -First 1
+				if ($chg) { $newRateTxt = [string]$chg.After }
+			}
+			$oldRateDec = 0d
+			$newRateDec = 0d
+			if (-not [decimal]::TryParse($oldRateTxt, [ref]$oldRateDec) -or $oldRateDec -le 0) { throw 'VAT-inclusive price batch: enter a valid old rate (> 0).' }
+			if (-not [decimal]::TryParse($newRateTxt, [ref]$newRateDec) -or $newRateDec -le 0) { throw 'VAT-inclusive price batch: enter a valid new rate (> 0).' }
+			$pbIni = ([datetime]$startUtc).ToLocalTime().Date
+			$pbFin = if (Test_Tax_Deployment_Followup -Plan $schedule) { ([datetime]$endUtc).ToLocalTime().Date } else { $null }
+			$priceBatch = @{ Enabled = $true; OldRate = $oldRateDec; NewRate = $newRateDec; Ini = $pbIni; Target = $vatDept.Text.Trim(); Top = [int]$vatTop.Value }
+			$winTxt = if ($pbFin) { " until $pbFin" } else { ' (open-ended)' }
+			$preview += '', "VAT-inclusive price batch: old $oldRateDec -> new $newRateDec, window from $pbIni$winTxt."
+			try
+			{
+				$pbPrev = New_Tax_Store_Price_Batch -Connection $conn -OldRate $oldRateDec -NewRate $newRateDec -Ini $pbIni -Fin $pbFin -Description ('StorePrice ' + $oldRateDec + '->' + $newRateDec) -Source ($store + '901') -Target $priceBatch.Target -Top $priceBatch.Top -Preview
+				$sampleTxt = if ($pbPrev.Sample) { '; first: ' + $pbPrev.Sample } else { '' }
+				$preview += "  preview: $($pbPrev.Count) item(s)$sampleTxt."
+			}
+			catch { $preview += "  price batch preview failed: $($_.Exception.Message)" }
+		}
 		if ([System.Windows.Forms.MessageBox]::Show(($preview -join [Environment]::NewLine), 'Confirm production tax deployment', 'YesNo', 'Warning') -ne 'Yes') { return }
 
 		# Restrict SYSTEM worker inputs to administrators and SYSTEM.
@@ -544,10 +627,20 @@ function Show_Tax_Deployment_Manager
 		{
 			if ((Get-FileHash -LiteralPath $EditSelection.Path -Algorithm SHA256).Hash -ne $EditSelection.Hash -or (Get_Tax_Deployment_Edit_Mode -Plan (Import-Clixml -LiteralPath $EditSelection.Path)) -ne 'Full') { throw 'Deployment changed while editing. Reopen it; no edits were saved.' }
 		}
+		try
+		{
+			$memPath = Join-Path $script:SetupFiles 'Tax_VatInclusive.json'
+			$mem = $null
+			if (Test-Path -LiteralPath $memPath) { try { $mem = Get-Content -LiteralPath $memPath -Raw | ConvertFrom-Json } catch { $mem = $null } }
+			if (-not $mem) { $mem = New-Object PSObject }
+			$mem | Add-Member -NotePropertyName $vatStoreKey -NotePropertyValue ([bool]$vatCheck.Checked) -Force
+			($mem | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $memPath -Encoding UTF8
+		}
+		catch { }
 		Register_Tax_Deployment_Worker -Root $root -Targets $targets
 		$taskName = 'TBS Tax Deployment Manager'
 		$jobId = if ($editing) { $oldPlan.Id } else { [guid]::NewGuid().ToString('N') }
-		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms; ProbeEnabled = $probePolicy.ProbeEnabled; ProbeIntervalMinutes = $probePolicy.ProbeIntervalMinutes; ProbeDurationMinutes = $probePolicy.ProbeDurationMinutes; ProbePhase = ''; ProbeFirstUtc = $null; ProbeNextUtc = $null; ProbeDeadlineUtc = $null; ProbeExhausted = $false; ProbeAttempts = 0 }
+		$plan = [pscustomobject]@{ Id = $jobId; StartUtc = $startUtc; EndUtc = $endUtc; RestoreMode = $restoreMode; Changes = $changes; Targets = $targets; Status = 'Pending'; SmsPayload = ''; SmsPayloadPhase = ''; SmsActivationPayload = ''; IndependentSms = $independentSms; ProbeEnabled = $probePolicy.ProbeEnabled; ProbeIntervalMinutes = $probePolicy.ProbeIntervalMinutes; ProbeDurationMinutes = $probePolicy.ProbeDurationMinutes; ProbePhase = ''; ProbeFirstUtc = $null; ProbeNextUtc = $null; ProbeDeadlineUtc = $null; ProbeExhausted = $false; ProbeAttempts = 0; PriceBatch = $priceBatch }
 		if ($editing)
 		{
 			Save_Tax_Deployment_Edit -Path $EditSelection.Path -ExpectedHash $EditSelection.Hash -Plan $plan -EditMode Full -Root $root

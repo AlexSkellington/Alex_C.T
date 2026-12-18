@@ -10,7 +10,7 @@ function Register_Tax_Deployment_Worker
 	$ErrorActionPreference = 'Stop'
 	$workerPath = Join-Path $Root 'Tax_Deployment_Worker.ps1'
 	$workerText = 'param([string]$Root = $PSScriptRoot)' + [Environment]::NewLine
-	foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Test_Tax_Deployment_Followup', 'Get_Tax_Deployment_Phase', 'Get_Tax_Probe_Decision', 'Get_Tax_Probe_Pending_Targets', 'New_Tax_Store_Payload', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'Invoke_Tax_Deployment_Job'))
+	foreach ($name in @('Get_Tax_Deployment_Data', 'ConvertTo_Tax_Det_Load', 'Save_Tax_Deployment_State', 'Test_Tax_Deployment_Followup', 'Get_Tax_Deployment_Phase', 'Get_Tax_Probe_Decision', 'Get_Tax_Probe_Pending_Targets', 'New_Tax_Store_Payload', 'Write_Sms_File', 'Publish_Tax_Sms_File', 'Get_Tax_Legacy_Lanes', 'Get_Tax_Legacy_Field', 'Edit_Tax_Legacy_Ini', 'Invoke_Tax_Legacy_Lane', 'New_Tax_Store_Price_Batch', 'Invoke_Tax_Deployment_Job'))
 	{
 		$workerText += "function $name {" + (Get-Command $name -CommandType Function).Definition + "}" + [Environment]::NewLine
 	}
