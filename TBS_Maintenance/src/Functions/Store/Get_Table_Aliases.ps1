@@ -135,6 +135,9 @@ function Get_Table_Aliases
 						$cacheValid = $false
 					}
 				}
+				# Caches written before the CacheVersion field (e.g. static maps without TAX_DET)
+				# are stale by definition and must be rebuilt.
+				if ($cacheValid -and ([int]($cacheObj.CacheVersion) -ne 2)) { $cacheValid = $false }
 				if ($cacheValid)
 				{
 					return (& $publish (& $toHash $cacheObj.Results.AliasHash) (& $toHash $cacheObj.Results.TableHash))
@@ -153,6 +156,7 @@ function Get_Table_Aliases
 		{
 			$cacheOut = [pscustomobject]@{
 				LastUpdated   = (Get-Date).ToString('o')
+				CacheVersion  = 2
 				SMSVersion    = $SMSVersion
 				Mode          = $Mode
 				LoadSignature = $Signature
@@ -210,6 +214,7 @@ function Get_Table_Aliases
 			'SDP'      = 'SDP_TAB'
 			'STD'      = 'STD_TAB'
 			'TAR'      = 'TAR_TAB'
+			'TAX'      = 'TAX_DET'
 			'UNT'      = 'UNT_TAB'
 			'VENDOR'   = 'VENDOR_TAB'
 		}
@@ -240,10 +245,12 @@ function Get_Table_Aliases
 		'SCL', 'SCL_TXT', 'SCL_NUT', 'DEPT', 'SDP', 'CAT', 'RPC', 'FAM',
 		'CPN', 'PUB', 'BIO', 'CLK', 'LVL', 'MIX', 'BTL', 'TAR', 'UNT',
 		'RES', 'ROUTE', 'VENDOR', 'DELV', 'CLT', 'CLG', 'CLF', 'CLR',
-		'CLL', 'CLT_ITM', 'CLF_SDP', 'STD', 'CFG', 'MOD'
+		'CLL', 'CLT_ITM', 'CLF_SDP', 'STD', 'CFG', 'MOD', 'TAX_DET'
 	)
 	$loadFileNames = @{ }
 	foreach ($bt in $BaseTables) { $loadFileNames["${bt}_Load.sql"] = $true }
+	# The tax master load file does not follow the <TABLE>_Load.sql naming.
+	$loadFileNames['Tax_Det_Load.sql'] = $true
 
 	$tablesPattern = ($BaseTables | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|'
 	$regex = [regex]::new("^\s*@CREATE\s*\(\s*['""]?(?<Table>($tablesPattern)(_[A-Z]+))?['""]?\s*,\s*['""]?(?<Alias>[\w-]+)['""]?\s*\);", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
