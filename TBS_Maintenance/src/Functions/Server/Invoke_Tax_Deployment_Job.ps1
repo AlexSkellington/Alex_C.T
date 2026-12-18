@@ -193,6 +193,14 @@ function Invoke_Tax_Deployment_Job
 							$master = @($plan.Targets | Where-Object { $_.IsSource -and $_.Store -eq $target.Store })
 							if ($master.Count -ne 1) { throw 'A legacy lane must have exactly one local source.' }
 							$required = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
+							if ($master[0].State -eq 'Conflict')
+							{
+								$target.State = 'Conflict'
+								$target.LastError = 'Master source is in Conflict; review the source deployment first.'
+								& $log ($plan.Id + ' ' + $target.Name + ': ' + $target.LastError)
+								Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+								continue
+							}
 							if ($master[0].State -ne $required) { continue }
 						}
 						try
@@ -213,6 +221,16 @@ function Invoke_Tax_Deployment_Job
 						$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store })
 						if ($master.Count -ne 1) { throw 'A lane must have exactly one selected master.' }
 						$required = if ($phase -eq 'Activate' -and $hasFollowup) { 'Activated' } else { 'Done' }
+						if ($master[0].State -eq 'Conflict')
+						{
+							# A conflicting master can never reach the required state: park the lane
+							# as Conflict with the reason instead of waiting silently forever.
+							$target.State = 'Conflict'
+							$target.LastError = 'Master source is in Conflict; review the source deployment first.'
+							& $log ($plan.Id + ' ' + $target.Name + ': ' + $target.LastError)
+							Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+							continue
+						}
 						if ($master[0].State -ne $required) { continue }
 					}
 
