@@ -265,32 +265,59 @@ function Invoke_Tax_Deployment_Job
 						$builder.PSBase.ConnectTimeout = 5
 						$winAuthCs = $builder.ConnectionString
 						$conn = $null
+						$openError = $null
 						try
 						{
-							# Primary: Windows auth as the task account (the task hosts as the logged-on user).
-							$conn = New-Object System.Data.SqlClient.SqlConnection($winAuthCs)
-							$conn.Open()
-						}
-						catch
-						{
-							# Fallback: the Tecnica SQL login, for servers where the logged-on
-							# account has no Windows login.
-							$scanEx = $_.Exception
-							$loginFailed = $false
-							while ($scanEx)
+							try
 							{
-								if ($scanEx -is [System.Data.SqlClient.SqlException] -and $scanEx.Message -match 'Login failed for user') { $loginFailed = $true; break }
-								$scanEx = $scanEx.InnerException
+								# Primary: Windows auth as the task account (the task hosts as the logged-on user).
+								$conn = New-Object System.Data.SqlClient.SqlConnection($winAuthCs)
+								$conn.Open()
 							}
-							if (-not $loginFailed) { throw }
-							if ($conn) { try { $conn.Dispose() } catch { } }
-							$sqlAuthBuilder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($winAuthCs)
-							$sqlAuthBuilder.PSBase.IntegratedSecurity = $false
-							$sqlAuthBuilder.PSBase.UserID = 'Tecnica'
-							$sqlAuthBuilder.PSBase.Password = 'TB$upp0rT'
-							$conn = New-Object System.Data.SqlClient.SqlConnection($sqlAuthBuilder.ConnectionString)
-							$conn.Open()
-							& $log ($plan.Id + ' ' + $target.Name + ': Windows auth unavailable; connected with the Tecnica SQL login.')
+							catch
+							{
+								# Fallback: the Tecnica SQL login, for servers where the logged-on
+								# account has no Windows login.
+								$scanEx = $_.Exception
+								$loginFailed = $false
+								while ($scanEx)
+								{
+									if ($scanEx -is [System.Data.SqlClient.SqlException] -and $scanEx.Message -match 'Login failed for user') { $loginFailed = $true; break }
+									$scanEx = $scanEx.InnerException
+								}
+								if (-not $loginFailed) { throw }
+								if ($conn) { try { $conn.Dispose() } catch { } }
+								$sqlAuthBuilder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($winAuthCs)
+								$sqlAuthBuilder.PSBase.IntegratedSecurity = $false
+								$sqlAuthBuilder.PSBase.UserID = 'Tecnica'
+								$sqlAuthBuilder.PSBase.Password = 'TB$upp0rT'
+								$conn = New-Object System.Data.SqlClient.SqlConnection($sqlAuthBuilder.ConnectionString)
+								$conn.Open()
+								& $log ($plan.Id + ' ' + $target.Name + ': Windows auth unavailable; connected with the Tecnica SQL login.')
+							}
+						}
+						catch { $openError = $_.Exception.Message }
+						if ($openError)
+						{
+							# SQL unreachable on this lane: deliver through the lane's own XF folder
+							# (fire-and-forget, unverified) instead of burning the retry window. The
+							# master file on disk already carries the committed values.
+							if (-not ($target.PSObject.Properties['XFFolder'] -and $target.XFFolder -and [System.IO.Directory]::Exists($target.XFFolder))) { throw $openError }
+							$master = @($plan.Targets | Where-Object { $_.LoadPath -and $_.Store -eq $target.Store }) | Select-Object -First 1
+							if (-not $master -or -not [System.IO.File]::Exists($master.LoadPath)) { throw $openError }
+							$payload = [System.IO.File]::ReadAllText($master.LoadPath, [System.Text.Encoding]::GetEncoding(1252))
+							$payload = $payload -replace '(?i)(@UPDATE_BATCH\s*\(\s*JOB\s*=\s*)ADD(?=\s*,)', '$1ADDRPL'
+							$laneFile = Join-Path $target.XFFolder 'Tax_Det_Load.sql'
+							$previous = if ([System.IO.File]::Exists($laneFile)) { [System.IO.File]::ReadAllText($laneFile, [System.Text.Encoding]::GetEncoding(1252)) } else { '' }
+							$backupDir = Join-Path $Root 'Backups' ([string]$plan.Id)
+							$backupDir = Join-Path $backupDir ('XF' + $target.Store + '901')
+							$null = New-Item -Path $backupDir -ItemType Directory -Force
+							$result = Publish_Tax_Sms_File -Path $laneFile -Content $payload -BackupDirectory $backupDir -PreviousContent $previous
+							$target.State = 'Queued'
+							$target.LastError = "SQL unreachable; delivered by XF copy (unverified). $openError"
+							& $log ($plan.Id + ' ' + $target.Name + ': ' + $target.LastError)
+							Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+							continue
 						}
 						$tx = $conn.BeginTransaction([System.Data.IsolationLevel]::Serializable)
 						$data = Get_Tax_Deployment_Data -Connection $conn -Transaction $tx

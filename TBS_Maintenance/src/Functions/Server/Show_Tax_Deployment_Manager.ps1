@@ -438,7 +438,7 @@ function Show_Tax_Deployment_Manager
 					if (-not $info -or $info.DBName -ne 'LANESQL') { throw "Lane $lane has no verified LANESQL route." }
 					$route = if ($laneProto -eq 'Named Pipes') { $info.NamedPipesConnStr } else { $info.TcpConnStr }
 					if (-not $route) { throw "Lane $lane has no SQL route." }
-					$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; State = 'Pending'; Original = @(); LastError = '' }
+					$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; XFFolder = (Join-Path $script:OfficePath ("XF{0}{1}" -f $store, ([int]$lane).ToString('000'))); State = 'Pending'; Original = @(); LastError = '' }
 				}
 				else
 				{
