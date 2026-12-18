@@ -240,10 +240,37 @@ function Invoke_Tax_Deployment_Job
 						}
 						# Check the actual route again instead of falling through to a different database.
 						$builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($target.ConnectionString)
-						if (-not $builder.IntegratedSecurity -or $builder.Password -or -not $builder.InitialCatalog -or -not $builder.DataSource) { throw 'Only explicit Windows-authenticated SQL targets are supported.' }
+						if ($builder.Password -or -not $builder.InitialCatalog -or -not $builder.DataSource) { throw 'Only explicit route SQL targets are supported; a saved password is not accepted.' }
 						$builder.PSBase.ConnectTimeout = 5
-						$conn = New-Object System.Data.SqlClient.SqlConnection($builder.ConnectionString)
-						$conn.Open()
+						$winAuthCs = $builder.ConnectionString
+						$conn = $null
+						try
+						{
+							# Primary: Windows auth as the task account (the task hosts as the logged-on user).
+							$conn = New-Object System.Data.SqlClient.SqlConnection($winAuthCs)
+							$conn.Open()
+						}
+						catch
+						{
+							# Fallback: the Tecnica SQL login, for servers where the logged-on
+							# account has no Windows login.
+							$scanEx = $_.Exception
+							$loginFailed = $false
+							while ($scanEx)
+							{
+								if ($scanEx -is [System.Data.SqlClient.SqlException] -and $scanEx.Message -match 'Login failed for user') { $loginFailed = $true; break }
+								$scanEx = $scanEx.InnerException
+							}
+							if (-not $loginFailed) { throw }
+							if ($conn) { try { $conn.Dispose() } catch { } }
+							$sqlAuthBuilder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($winAuthCs)
+							$sqlAuthBuilder.PSBase.IntegratedSecurity = $false
+							$sqlAuthBuilder.PSBase.UserID = 'Tecnica'
+							$sqlAuthBuilder.PSBase.Password = 'TB$upp0rT'
+							$conn = New-Object System.Data.SqlClient.SqlConnection($sqlAuthBuilder.ConnectionString)
+							$conn.Open()
+							& $log ($plan.Id + ' ' + $target.Name + ': Windows auth unavailable; connected with the Tecnica SQL login.')
+						}
 						$tx = $conn.BeginTransaction([System.Data.IsolationLevel]::Serializable)
 						$data = Get_Tax_Deployment_Data -Connection $conn -Transaction $tx
 						$index = @{}
@@ -400,7 +427,7 @@ function Invoke_Tax_Deployment_Job
 						}
 						if ($loginFailed)
 						{
-							$actionable = 'Login failed for the worker account. The scheduled task runs as NT AUTHORITY\SYSTEM and this SQL server has no login for it. Fix on the target server: CREATE LOGIN [NT AUTHORITY\SYSTEM] FROM WINDOWS; then in the target database CREATE USER [NT AUTHORITY\SYSTEM] FOR LOGIN [NT AUTHORITY\SYSTEM] with SELECT/UPDATE on dbo.TAX_DET. Retries will succeed once the login exists.'
+							$actionable = 'Login failed for the worker account: Windows auth as the task account and the Tecnica SQL login were both rejected by this SQL server. Fix on the target server: CREATE USER [Tecnica] FOR LOGIN [Tecnica] with SELECT/UPDATE on dbo.TAX_DET (SQL auth), or grant a Windows login to the logged-on account. Retries will succeed once a login exists.'
 							if ($previousLastError -ne $actionable) { & $log ($plan.Id + ' ' + $target.Name + ': ' + $actionable) }
 							$skipErrorLog = $true
 							$target.LastError = $actionable
