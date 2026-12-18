@@ -297,6 +297,21 @@ function Invoke_Tax_Deployment_Job
 						$index = @{}
 						foreach ($row in $data.Rows) { $index[[string]$row.F3060] = $row }
 
+						# Deploy now (rebaseline): the operator explicitly adopted the current
+						# live values as the baseline, so a stale-preview conflict clears here.
+						if ($plan.PSObject.Properties['Rebaseline'] -and $plan.Rebaseline -and $target.IsSource)
+						{
+							foreach ($change in @($plan.Changes))
+							{
+								$key = [string]$change.Id
+								$field = [string]$change.Field
+								if ($index.ContainsKey($key)) { $change.Expected = $index[$key].$field }
+							}
+							$plan.Rebaseline = $false
+							& $log ($plan.Id + ' Run now: expected values rebaselined against live TAX_DET.')
+							Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+						}
+
 						# Save a full per-attempt SQL snapshot and master file BEFORE any mutation.
 						$backupRoot = Join-Path (Join-Path $Root 'Backups') ([string]$plan.Id)
 						$backupRoot = Join-Path $backupRoot ($target.Name -replace '[^A-Za-z0-9_-]', '_')

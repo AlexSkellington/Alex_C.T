@@ -28,6 +28,9 @@
 #  [NEW]  TAX_DET is pumpable through Pump_Tables: static alias 'TAX' for supported SMS
 #         versions and dynamic mode recognizes Tax_Det_Load.sql; the alias cache is
 #         versioned so upgraded builds pick the new entry up instead of a stale static map.
+#  [NEW]  Manage deployments > Deploy now (rebaseline): adopts the current live TAX_DET values
+#         as the deployment baseline (clearing a stale-preview conflict), resets the job to due
+#         and starts the hidden worker immediately, so pending work can be pushed on demand.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
