@@ -429,13 +429,31 @@ function Show_Tax_Deployment_Manager
 		{
 			$selection = Show_Node_Selection_Form -StoreNumber $store -NodeTypes 'Lane' -SelectedLanes $priorLanes
 			if (-not $selection -or -not $selection.Lanes) { return }
+			$fileLanes = @()
 			foreach ($lane in $selection.Lanes)
 			{
-				$info = Get_All_Lanes_Database_Info -LaneNumber $lane
-				if (-not $info -or $info.DBName -ne 'LANESQL') { throw "Lane $lane has no verified LANESQL route." }
-				$route = if ($script:LaneProtocols[$lane] -eq 'Named Pipes') { $info.NamedPipesConnStr } else { $info.TcpConnStr }
-				if (-not $route) { throw "Lane $lane has no SQL route." }
-				$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; State = 'Pending'; Original = @(); LastError = '' }
+				$laneProto = if ($script:LaneProtocols -and $script:LaneProtocols.ContainsKey($lane)) { [string]$script:LaneProtocols[$lane] } else { '' }
+				if ($laneProto -eq 'TCP' -or $laneProto -eq 'Named Pipes')
+				{
+					$info = Get_All_Lanes_Database_Info -LaneNumber $lane
+					if (-not $info -or $info.DBName -ne 'LANESQL') { throw "Lane $lane has no verified LANESQL route." }
+					$route = if ($laneProto -eq 'Named Pipes') { $info.NamedPipesConnStr } else { $info.TcpConnStr }
+					if (-not $route) { throw "Lane $lane has no SQL route." }
+					$targets += [pscustomobject]@{ Name = "Lane $lane"; Store = $store; IsSource = $false; ConnectionString = $route; LoadPath = ''; State = 'Pending'; Original = @(); LastError = '' }
+				}
+				else
+				{
+					# SQL File / Offline / unknown protocol: no direct SQL route today. Fall back to
+					# the native SMS XF copy (the Host-mode mechanism): fire-and-forget, delivery is
+					# not verified, but the lane still receives the tax when its SMS runs.
+					$fileLanes += $lane
+				}
+			}
+			if ($fileLanes.Count)
+			{
+				$queue = Get_Tax_Sms_Queue_Path -OfficePath $script:OfficePath -StoreNumber $store
+				if (-not $queue) { throw "Lane(s) $($fileLanes -join ', ') are on the SQL File protocol and the store XF queue path could not be resolved." }
+				$targets += [pscustomobject]@{ Name = "Lane(s) $($fileLanes -join ',') via XF copy"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; QueuePath = $queue; State = 'Pending'; Original = @(); LastError = '' }
 			}
 		}
 		# Check reservations before showing the final confirmation. Repeat this
@@ -464,6 +482,10 @@ function Show_Tax_Deployment_Manager
 		if ($queueTargets.Count)
 		{
 			$preview += '', 'Native SMS: full Host TAX_DET load with ADDRPL will be queued; existing matching store rows may be replaced. Delivery is not verified remotely.'
+			if (@($queueTargets | Where-Object { $_.Name -match 'via XF copy' }).Count)
+			{
+				$preview += 'Selected lane(s) are on the SQL File/Offline protocol: they receive the tax through this XF copy instead of direct SQL. Unverified and cannot be recalled once consumed.'
+			}
 			if ($independentSms)
 			{
 				$preview += 'Store-only schedule: Host SQL and master load remain unchanged. The full payload uses the Host values reviewed now.'

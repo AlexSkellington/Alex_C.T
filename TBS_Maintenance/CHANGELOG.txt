@@ -18,6 +18,9 @@
 #         INFO_<oldstore>901_SMSStart.ini no longer wins by enumeration order.
 #  [FIX]  Tax Deployment Manager turns an unreachable SQL server into a clear message instead of a
 #         raw stack dump (the SQL 208 legacy TAX_DET fallback is unchanged).
+#  [NEW]  Store mode: selected lanes on the SQL File/Offline protocol (no TCP/Named Pipes route)
+#         fall back to the native SMS XF copy (the Host-mode mechanism) instead of failing; the
+#         preview warns that this delivery is unverified and cannot be recalled once consumed.
 
 # ===================================================================================================
 #  v2.8.2  -  2026-12-17
