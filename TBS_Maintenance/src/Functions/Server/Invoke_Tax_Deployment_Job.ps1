@@ -107,6 +107,7 @@ function Invoke_Tax_Deployment_Job
 				}
 				# Masters must succeed before their lanes; store-only jobs have no Host write.
 				$passPhase = $phase
+				& $log "$($plan.Id) $phase tick: passPhase=$passPhase targets=$(@($plan.Targets).Count)"
 				foreach ($target in @($plan.Targets | Sort-Object @{ Expression = { if ($_.IsSource) { 0 } elseif ($_.LoadPath) { 1 } else { 2 } } }))
 				{
 					$phase = Get_Tax_Deployment_Phase -Plan $plan
@@ -114,6 +115,8 @@ function Invoke_Tax_Deployment_Job
 					# an activation payload after a follow-up has become due.
 					if ($phase -ne $passPhase) { break }
 					if ($target.State -in @('Done', 'Skipped', 'Conflict', 'Queued')) { continue }
+					$routeName = if ($target.PSObject.Properties['QueuePath'] -and $target.QueuePath) { 'XF' } elseif ($target.PSObject.Properties['IniPath'] -and $target.IniPath) { 'INI' } else { 'SQL' }
+					& $log "$($plan.Id) target $($target.Name) [$($target.State)] route=$routeName entering"
 					# Native Host delivery is a separate route, not a SQL success or fallback.
 					if ($target.PSObject.Properties['QueuePath'] -and $target.QueuePath)
 					{
