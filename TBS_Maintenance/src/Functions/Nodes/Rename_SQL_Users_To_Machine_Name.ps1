@@ -142,7 +142,7 @@ function Rename_SQL_Users_To_Machine_Name
 		if ($Answer.Status -eq 'Offline') { Write_Log "$($Item.Label): not reachable (switched off or off the network) - nothing changed. Run this again when it is on." "yellow"; return }
 		foreach ($t in @($Answer.Notes)) { Write_Log "$($Item.Label): $t" "gray" }
 		foreach ($t in @($Answer.Errors)) { Write_Log "$($Item.Label): $t" "red" }
-		if ($Answer.Status -eq 'NotReached') { Write_Log "$($Item.Label): SQL could not be reached with enough rights - nothing changed. MiniGhost on the machine itself does the same rename." "yellow" }
+		if ($Answer.Status -eq 'NotReached') { Write_Log "$($Item.Label): SQL could not be reached with enough rights - nothing changed. $(if ($Item.Lane) { 'Try again once the lane is on TCP (Enable SQL Protocols or the 4:15 task), or run MiniGhost on the lane.' } else { 'Run this as a SQL administrator.' })" "yellow" }
 	}
 
 	# ---- 2) Check only, then ask ---------------------------------------------------------------------
