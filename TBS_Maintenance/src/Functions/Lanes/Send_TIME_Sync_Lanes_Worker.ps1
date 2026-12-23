@@ -69,16 +69,16 @@ function Send_TIME_Sync_Lanes_Worker
 		try
 		{
 			$taskName = if ($IsScheduling) { "ScheduledTimeSync" } else { "SyncTime" }
-			$createArgs = @('/create', '/s', $machine, '/tn', $taskName, '/tr', $netTimeCommand, '/ru', 'SYSTEM', '/f', '/rl', 'HIGHEST')
-			if ($IsScheduling) { $createArgs += @('/sc', 'minute', '/mo', [string]$IntervalMinutes) }
+			if ($IsScheduling) { $schedule = @('/sc', 'minute', '/mo', [string]$IntervalMinutes) }
 			else
 			{
 				# /ST is mandatory for /SC ONCE (without it the create always failed before v2.7.0);
 				# the task is started right away with /run, the time only satisfies schtasks
-				$createArgs += @('/sc', 'once', '/st', (Get-Date).AddMinutes(1).ToString('HH:mm'))
+				$schedule = @('/sc', 'once', '/st', (Get-Date).AddMinutes(1).ToString('HH:mm'))
 			}
-			$createOutput = & schtasks.exe @createArgs 2>&1
-			if ($LASTEXITCODE -eq 0)
+			$laneWindows = Get_Lane_Windows_Info -MachineName $machine
+			$task = New_Lane_System_Task -MachineName $machine -TaskName $taskName -TaskRun $netTimeCommand -Schedule $schedule -OldWindows $laneWindows.OldWindows
+			if ($task.Ok)
 			{
 				if ($IsScheduling)
 				{
@@ -100,7 +100,7 @@ function Send_TIME_Sync_Lanes_Worker
 					else { Write_Log "Run output for [$machine]: $runOutput" "yellow" }
 				}
 			}
-			else { Write_Log "Create output for [$machine]: $createOutput" "yellow" }
+			else { Write_Log "Create output for [$machine]: $($task.Message)" "yellow" }
 		}
 		catch
 		{

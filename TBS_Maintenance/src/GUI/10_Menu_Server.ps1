@@ -184,6 +184,17 @@ $OrganizeDesktopItemsItem.Add_Click({
 [void]$SubServerSystem.DropDownItems.Add($OrganizeDesktopItemsItem)
 
 ############################################################################
+# 9) Match SQL Users to Machine Name (server) Menu Item
+############################################################################
+$ServerMatchSqlUsersItem = New-Object System.Windows.Forms.ToolStripMenuItem("Match SQL Users to Machine Name")
+$ServerMatchSqlUsersItem.ToolTipText = "Renames SQL logins and database users that still carry an old machine name to this server's name. Shows the list and asks first."
+$ServerMatchSqlUsersItem.Add_Click({
+		$script:LastActivity = Get-Date
+		Rename_SQL_Users_To_Machine_Name -Target 'Server'
+	})
+[void]$SubServerSystem.DropDownItems.Add($ServerMatchSqlUsersItem)
+
+############################################################################
 # NOTE: the click / right-click handlers and the control registration for
 # $ServerToolsButton were already done when the button was created above -
 # do NOT add them again (it opened the menu twice per click).

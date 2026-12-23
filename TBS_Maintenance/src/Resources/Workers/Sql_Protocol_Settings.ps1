@@ -13,6 +13,9 @@
 #   & $RestartSqlService <service> [<machine>]
 #       Stops the service, waits for STOPPED, starts it, waits for RUNNING (60 s each at most).
 #       No machine = this computer. Returns $true when the service reports RUNNING.
+#
+#   The 4:15 AM task runs this on the lane itself, which can be POSReady 2009 / XP: PowerShell 2.0
+#   and .NET 2.0 only ([pscustomobject]@{} is a plain hashtable there - property access works).
 # ---------------------------------------------------------------------------------------------------
 $SetSqlProtocolSettings = {
 	param ([Microsoft.Win32.RegistryKey]$Hklm, [string]$TcpPort)
@@ -95,8 +98,10 @@ $RestartSqlService = {
 	param ([string]$Service, [string]$Machine)
 
 	$target = @()
-	if (-not [string]::IsNullOrWhiteSpace($Machine)) { $target = @("\\$Machine") }
+	if ($Machine -and $Machine.Trim()) { $target = @("\\$Machine") }
 	# sc.exe returns at once; poll for STOPPED (1) / RUNNING (4)
+	$null = & sc.exe @target query $Service
+	if ($LASTEXITCODE -eq 1060) { return $false }	# no such service: nothing to wait for
 	$null = & sc.exe @target stop $Service
 	for ($i = 0; $i -lt 60; $i++)
 	{

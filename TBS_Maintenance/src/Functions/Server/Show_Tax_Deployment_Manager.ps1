@@ -557,7 +557,7 @@ function Show_Tax_Deployment_Manager
 		$lock = $null
 		$verb = if ($editing) { 'updated' } else { 'queued' }
 		Write_Log "Tax deployment $($plan.Id) $verb. The schedule is saved; destination changes are not yet verified." 'green'
-		try { Start-ScheduledTask -TaskName $taskName -ErrorAction Stop }
+		try { $null = (Get_Windows_Task -Name $taskName).Run($null) }
 		catch
 		{
 			Write_Log "Schedule saved, but the worker could not start: $($_.Exception.Message). Use Manage deployments to retry." 'red'

@@ -76,6 +76,12 @@ files and is read live on every launch (a cached copy showed stale values until 
   (`Ensure_SQL_Enable_Scheduled_Task_For_File_Lane` + `Enable_SQL_Protocols_Worker.ps1`, local
   registry, also opens inbound TCP 1433). The task writes `<task>.result.txt` in the lane's
   Storeman\Temp; the protocol loop reads it back after the run and logs it.
+- **Tasks on lanes**: always `New_Lane_System_Task` (lanes older than Vista need `/V1`). What runs
+  on a lane must work on PowerShell 2.0 / .NET 2.0 - `tests/Lane_Task_Test.ps1` checks it.
+- **SQL user rename** (`Rename_SQL_Users_To_Machine_Name`): the rules are in
+  `Resources/Workers/Sql_Login_Rename.ps1`, embedded into `Invoke_SQL_Login_Rename` twice: run from
+  here over SQL, or - for a lane whose SQL this server cannot reach - by a one-time SYSTEM task on
+  the lane (`Sql_Login_Rename_Lane_Worker.ps1`), whose result file is read back at once.
 
 ## Talking to lanes and scales
 
