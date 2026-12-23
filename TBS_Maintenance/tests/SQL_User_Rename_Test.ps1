@@ -42,7 +42,7 @@ foreach ($f in $ast.EndBlock.Statements)
 	if ($f.Name -in @('Get_Lane_Windows_Info', 'Get_Lane_Temp_Folder', 'New_Lane_System_Task', 'Invoke_SQL_Login_Rename', 'Wait_UI', 'Ensure_SQL_Enable_Scheduled_Task_For_File_Lane', 'Start_Lane_Protocol_Jobs')) { . ([scriptblock]::Create($f.Extent.Text)) }
 	if ($f.Name -eq 'Invoke_SQL_Login_Rename') { $invoke = $f }
 	# The menu tool, with its question answered by the test
-	if ($f.Name -eq 'Rename_SQL_Users_To_Machine_Name') { . ([scriptblock]::Create($f.Extent.Text.Replace('[System.Windows.Forms.MessageBox]::Show(', 'AnswerQuestion ('))) }
+	if ($f.Name -eq 'Rename_SQL_Users_To_Machine_Name') { . ([scriptblock]::Create($f.Extent.Text.Replace('[System.Windows.Forms.MessageBox]::Show(', '[TestQuestion]::Show('))) }
 }
 if (-not $invoke) { Write-Host 'Invoke_SQL_Login_Rename not found in the built script' -ForegroundColor Red; exit 2 }
 $assign = $invoke.Find({ param ($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$RenameSqlWindowsLogins' }, $true)
@@ -260,10 +260,16 @@ try
 		# The menu tool itself: node picker, check, question, change (runspaces and all)
 		Add-Type -AssemblyName System.Windows.Forms
 		$script:logged = @()
-		$script:asked = ''
-		$script:answer = 'No'
+		Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+using System.Windows.Forms;
+public static class TestQuestion
+{
+	public static string Asked = "";
+	public static DialogResult Answer = DialogResult.No;
+	public static DialogResult Show(string text, string title, MessageBoxButtons buttons, MessageBoxIcon icon) { Asked = text; return Answer; }
+}
+"@
 		function Write_Log { param ($Message, $Color, [switch]$FileOnly) $script:logged += "[$Color] $Message" }
-		function AnswerQuestion { $script:asked = [string]@($args[0])[0]; [System.Windows.Forms.DialogResult]$script:answer }
 		function Show_Node_Selection_Form { @{ Lanes = @('902', '903') } }
 		function Get_All_Lanes_Database_Info { param ($LaneNumber) if ($LaneNumber -eq '902') { @{ MachineName = $realName; TcpConnStr = $dead[0]; NamedPipesConnStr = "Server=np:\\$realName\pipe\tbs_none;Integrated Security=True" } } }
 		$script:FunctionResults = @{ LaneNumToMachineName = @{ '902' = $realName; '903' = 'tbsst-off.invalid' }; ConnectionString = $master; DBSERVER = '.' }
@@ -277,19 +283,19 @@ try
 		$isOld = { [int](Query $master "SELECT COUNT(*) FROM sys.server_principals WHERE name = N'POS001\$user'") -eq 1 }
 		& $oldAgain
 		Rename_SQL_Users_To_Machine_Name -Target 'Lanes' -StoreNumber '001'
-		Check 'menu tool, lanes: asks with the list' ($script:asked -like "*Lane 902 ($realName)*through a task on the lane*login POS001\$user -> *") $script:asked
+		Check 'menu tool, lanes: asks with the list' ([TestQuestion]::Asked -like "*Lane 902 ($realName)*through a task on the lane*login POS001\$user -> *") ([TestQuestion]::Asked)
 		Check 'menu tool, lanes: No changes nothing' (& $isOld) ''
 		Check 'menu tool, lanes: the lane that is off is named' (@($script:logged | Where-Object { $_ -like '*Lane 903*not reachable*nothing changed*' }).Count -eq 1) ($script:logged -join ' | ')
-		$script:answer = 'Yes'
+		[TestQuestion]::Answer = 'Yes'
 		Rename_SQL_Users_To_Machine_Name -Target 'Lanes' -StoreNumber '001'
 		Check 'menu tool, lanes: Yes renames' (-not (& $isOld) -and @($script:logged | Where-Object { $_ -like "?green?*Lane 902*login POS001\$user -> *" }).Count -eq 1) ($script:logged -join ' | ')
 		& $oldAgain
 		$script:logged = @()
 		Rename_SQL_Users_To_Machine_Name -Target 'Server'
 		Check 'menu tool, server: Yes renames' (-not (& $isOld)) ($script:logged -join ' | ')
-		$script:asked = ''; $script:logged = @()
+		[TestQuestion]::Asked = ''; $script:logged = @()
 		Rename_SQL_Users_To_Machine_Name -Target 'Server'
-		Check 'menu tool, server: nothing left, no question' (-not $script:asked -and @($script:logged | Where-Object { $_ -like '*already match*' }).Count -eq 1) ($script:logged -join ' | ')
+		Check 'menu tool, server: nothing left, no question' (-not [TestQuestion]::Asked -and @($script:logged | Where-Object { $_ -like '*already match*' }).Count -eq 1) ($script:logged -join ' | ')
 
 		# The background loop: a lane on the File protocol gets its 4:15 task from the helper process
 		$script:logged = @()
