@@ -77,7 +77,14 @@ public static class AccountPrefix
 }
 "@
 $password = 'Tb!' + [guid]::NewGuid().ToString('N').Substring(0, 8) + 'a1'
-function New-User([string]$Name) { & net.exe user $Name $password /add | Out-Null; if ($LASTEXITCODE -ne 0) { throw "could not create local user $Name" } }
+function New-User([string]$Name)
+{
+	$ErrorActionPreference = 'Continue'
+	$said = & net.exe user $Name $password /add 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "could not create local user ${Name}: $said" }
+}
+# This PC answers as <Name>\... from now on; net.exe reads the variable too
+function Set-Prefix([string]$Name) { $env:COMPUTERNAME = $Name; [AccountPrefix]::Set($Name) }
 function Remove-User([string]$Name) { & cmd.exe /c "net user $Name /delete >nul 2>&1" }
 function Query([string]$ConnStr, [string]$Sql)
 {
@@ -109,12 +116,12 @@ try
 			Write-Host "LocalDB, $mode ($(if ($mode -eq 'remote') { 'only SQL is asked, as for a lane' } else { 'Windows is asked, as on the server' }))"
 			$kept = "kept$mode$tag"; $new = "new$mode$tag"; $lost = "lost$mode$tag"; $own = "own$mode$tag"; $db = "TbsRen_$mode$tag"
 			$dbStr = "$master;Database=$db"
-			$old = [AccountPrefix]::Set('POS001')
+			$old = Set-Prefix 'POS001'
 			if (-not $realPrefix) { $realPrefix = $old }
 			foreach ($u in @($kept, $new, $lost)) { New-User $u }
 			$null = Query $master "CREATE LOGIN [POS001\$kept] FROM WINDOWS; CREATE LOGIN [POS001\$new] FROM WINDOWS; CREATE LOGIN [POS001\$lost] FROM WINDOWS; EXEC sp_addsrvrolemember N'POS001\$new', N'dbcreator'; CREATE LOGIN [sql$own] WITH PASSWORD = N'$password'; CREATE DATABASE [$db];"
 			$null = Query $dbStr "CREATE USER [POS001\$kept] FOR LOGIN [POS001\$kept]; CREATE USER [POS001\$new] FOR LOGIN [POS001\$new]; EXEC sp_addrolemember N'db_owner', N'POS001\$new'; CREATE USER [sql$own] FOR LOGIN [sql$own];"
-			$null = [AccountPrefix]::Set('POS005')
+			$null = Set-Prefix 'POS005'
 			Remove-User $new; New-User $new	# same user, new SID: a reinstalled / ghosted machine
 			Remove-User $lost
 			$env:COMPUTERNAME = $(if ($mode -eq 'local') { 'POS005' } else { 'STORESERVER' })
@@ -178,10 +185,11 @@ try
 		Set-ItemProperty -Path $regAlias -Name '.\TBSLANE' -Value "DBNMPNTW,$pipe"
 
 		$user = "lane$tag"
-		$realPrefix = [AccountPrefix]::Set('POS001')
+		$realPrefix = Set-Prefix 'POS001'
 		New-User $user
 		$null = Query $master "CREATE LOGIN [POS001\$user] FROM WINDOWS;"
-		$null = [AccountPrefix]::Set($realPrefix)
+		$null = Set-Prefix $realPrefix
+		$env:COMPUTERNAME = $realName
 
 		$null = New-Item -ItemType Directory -Path 'C:\Storeman\Temp' -Force
 		$null = & net.exe share 'Storeman=C:\Storeman' '/GRANT:Everyone,FULL'
