@@ -5,23 +5,21 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  old-worker-ps2:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\probe_ps2.ps1
+  machine-rename:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - name: probe
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\probe.ps1
-      - name: ps2
-        shell: powershell
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference='Continue'
-          Get-WindowsFeature PowerShell-V2,NET-Framework-Core | ft Name,InstallState | out-string
-          powershell -Version 2 -NoProfile -Command '"PS2: " + $PSVersionTable.PSVersion + " clr " + $PSVersionTable.CLRVersion' 
-          exit 0
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\probe_ren.ps1
