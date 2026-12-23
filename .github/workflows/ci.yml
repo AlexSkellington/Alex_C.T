@@ -50,16 +50,6 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\Backup_Copy_Test.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Keep the built script (to try a branch before it is released)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tbs-built-script
-          path: |
-            TBS_Maintenance/dist/TBS_Maintenance_Script.ps1
-            TBS_Maintenance/docs/FUNCTIONS.md
-          if-no-files-found: warn
-
       - name: Pump upsert test (real worker against SQL LocalDB)
         shell: powershell
         run: |

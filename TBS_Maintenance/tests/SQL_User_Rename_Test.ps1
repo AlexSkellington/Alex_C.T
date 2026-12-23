@@ -39,8 +39,10 @@ $invoke = $null
 foreach ($f in $ast.EndBlock.Statements)
 {
 	if ($f -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
-	if ($f.Name -in @('Get_Lane_Windows_Info', 'Get_Lane_Temp_Folder', 'New_Lane_System_Task', 'Invoke_SQL_Login_Rename')) { . ([scriptblock]::Create($f.Extent.Text)) }
+	if ($f.Name -in @('Get_Lane_Windows_Info', 'Get_Lane_Temp_Folder', 'New_Lane_System_Task', 'Invoke_SQL_Login_Rename', 'Wait_UI', 'Ensure_SQL_Enable_Scheduled_Task_For_File_Lane', 'Start_Lane_Protocol_Jobs')) { . ([scriptblock]::Create($f.Extent.Text)) }
 	if ($f.Name -eq 'Invoke_SQL_Login_Rename') { $invoke = $f }
+	# The menu tool, with its question answered by the test
+	if ($f.Name -eq 'Rename_SQL_Users_To_Machine_Name') { . ([scriptblock]::Create($f.Extent.Text.Replace('[System.Windows.Forms.MessageBox]::Show(', 'AnswerQuestion ('))) }
 }
 if (-not $invoke) { Write-Host 'Invoke_SQL_Login_Rename not found in the built script' -ForegroundColor Red; exit 2 }
 $assign = $invoke.Find({ param ($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$RenameSqlWindowsLogins' }, $true)
@@ -154,7 +156,11 @@ try
 			Check 'second run changes nothing' (@($r.Changes).Count -eq 0 -and @($r.Errors).Count -eq 0) ''
 
 			# A database user left behind by an earlier run is caught up
+			$asked = $env:COMPUTERNAME
+			$null = Set-Prefix 'POS001'
 			$null = Query $dbStr "ALTER USER [POS005\$kept] WITH NAME = [POS001\$kept]"
+			$null = Set-Prefix 'POS005'
+			$env:COMPUTERNAME = $asked
 			$r = & $RenameSqlWindowsLogins @($master) 'POS005' $false 'POS005'
 			Check 'leftover database user is renamed on a later run' (@($r.Changes).Count -eq 1 -and (& $count 'sys.database_principals' "POS005\$kept" $dbStr) -eq 1) (@($r.Changes) -join ' | ')
 
@@ -224,7 +230,11 @@ try
 			$here = @($invoke.FindAll({ param ($x) $x -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $x.StringConstantType -eq 'SingleQuotedHereString' }, $true) | Sort-Object { $_.Value.Length } -Descending)[0].Value
 			$lf = 'C:\Storeman\Temp\TBS_PS2_Check.ps1'
 			[System.IO.File]::WriteAllText($lf, $here, [System.Text.Encoding]::ASCII)
-			$null = & $psExe -Version 2 -NoProfile -ExecutionPolicy Bypass -File $lf 2>&1
+			# Newer Windows ships a powershell.exe.config that .NET 2.0 cannot read: use an empty one
+			$emptyConfig = Join-Path $env:TEMP "tbs-$tag.config"
+			[System.IO.File]::WriteAllText($emptyConfig, '<configuration></configuration>')
+			$null = & $psExe -Version 2 -NoProfile -ExecutionPolicy Bypass -Command "[AppDomain]::CurrentDomain.SetData('APP_CONFIG_FILE', '$emptyConfig'); & '$lf'" 2>&1
+			Remove-Item -LiteralPath $emptyConfig -Force -ErrorAction SilentlyContinue
 			$text = ''
 			if (Test-Path -LiteralPath 'C:\Storeman\Temp\TBS_PS2_Check.result.txt') { $text = [System.IO.File]::ReadAllText('C:\Storeman\Temp\TBS_PS2_Check.result.txt') }
 			Check 'PowerShell 2.0: the lane script finds the same login' ($text -match "C\|.*login POS001\\$user -> " -and $text -notmatch '(?m)^E\|' -and $text -match '(?m)^END') $text
@@ -246,6 +256,57 @@ try
 		Check 'reachable lane: checked over SQL, nothing to do' ($r.Status -eq 'Done' -and $r.Route -eq 'SQL' -and @($r.Changes).Count -eq 0) "$($r.Status) / $($r.Route) / $(@($r.Errors) -join ' | ')"
 		$r = Invoke_SQL_Login_Rename -MachineName 'tbsst-off.invalid' -ConnectionStrings $dead -LaneNumber '903' -Preview $false
 		Check 'switched-off lane: Offline, nothing tried' ($r.Status -eq 'Offline' -and @($r.Changes).Count -eq 0) $r.Status
+
+		# The menu tool itself: node picker, check, question, change (runspaces and all)
+		Add-Type -AssemblyName System.Windows.Forms
+		$script:logged = @()
+		$script:asked = ''
+		$script:answer = 'No'
+		function Write_Log { param ($Message, $Color, [switch]$FileOnly) $script:logged += "[$Color] $Message" }
+		function AnswerQuestion { $script:asked = [string]@($args[0])[0]; [System.Windows.Forms.DialogResult]$script:answer }
+		function Show_Node_Selection_Form { @{ Lanes = @('902', '903') } }
+		function Get_All_Lanes_Database_Info { param ($LaneNumber) if ($LaneNumber -eq '902') { @{ MachineName = $realName; TcpConnStr = $dead[0]; NamedPipesConnStr = "Server=np:\\$realName\pipe\tbs_none;Integrated Security=True" } } }
+		$script:FunctionResults = @{ LaneNumToMachineName = @{ '902' = $realName; '903' = 'tbsst-off.invalid' }; ConnectionString = $master; DBSERVER = '.' }
+		$script:LaneProtocols = @{ }
+		$oldAgain = {
+			$null = Set-Prefix 'POS001'
+			$null = Query $master "ALTER LOGIN [$realName\$user] WITH NAME = [POS001\$user]"
+			$null = Set-Prefix $realPrefix
+			$env:COMPUTERNAME = $realName
+		}
+		$isOld = { [int](Query $master "SELECT COUNT(*) FROM sys.server_principals WHERE name = N'POS001\$user'") -eq 1 }
+		& $oldAgain
+		Rename_SQL_Users_To_Machine_Name -Target 'Lanes' -StoreNumber '001'
+		Check 'menu tool, lanes: asks with the list' ($script:asked -like "*Lane 902 ($realName)*through a task on the lane*login POS001\$user -> *") $script:asked
+		Check 'menu tool, lanes: No changes nothing' (& $isOld) ''
+		Check 'menu tool, lanes: the lane that is off is named' (@($script:logged | Where-Object { $_ -like '*Lane 903*not reachable*nothing changed*' }).Count -eq 1) ($script:logged -join ' | ')
+		$script:answer = 'Yes'
+		Rename_SQL_Users_To_Machine_Name -Target 'Lanes' -StoreNumber '001'
+		Check 'menu tool, lanes: Yes renames' (-not (& $isOld) -and @($script:logged | Where-Object { $_ -like "?green?*Lane 902*login POS001\$user -> *" }).Count -eq 1) ($script:logged -join ' | ')
+		& $oldAgain
+		$script:logged = @()
+		Rename_SQL_Users_To_Machine_Name -Target 'Server'
+		Check 'menu tool, server: Yes renames' (-not (& $isOld)) ($script:logged -join ' | ')
+		$script:asked = ''; $script:logged = @()
+		Rename_SQL_Users_To_Machine_Name -Target 'Server'
+		Check 'menu tool, server: nothing left, no question' (-not $script:asked -and @($script:logged | Where-Object { $_ -like '*already match*' }).Count -eq 1) ($script:logged -join ' | ')
+
+		# The background loop: a lane on the File protocol gets its 4:15 task from the helper process
+		$script:logged = @()
+		$script:SetupFiles = Join-Path $env:TEMP "tbs-setup-$tag"
+		$null = New-Item -ItemType Directory -Path $script:SetupFiles -Force
+		Start_Lane_Protocol_Jobs -LaneNumToMachineName @{ '902' = $realName } -SqlModuleName ''
+		$until = (Get-Date).AddSeconds(45)
+		while ((Get-Date) -lt $until -and -not $script:logged.Count) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+		$script:LaneProtocolStop = $true
+		$script:protocolTimer.Stop()
+		Check 'File lane: the 4:15 task is scheduled by the background check' (@($script:logged | Where-Object { $_ -like '?green?*Lane 902*SQL protocol enable scheduled for*' }).Count -eq 1) ($script:logged -join ' | ')
+		$ErrorActionPreference = 'Continue'
+		$xml = (& schtasks.exe /Query /TN 'Enable_SQL_Protocols_Lane_902' /XML 2>&1 | Out-String)
+		$null = & schtasks.exe /Delete /TN 'Enable_SQL_Protocols_Lane_902' /F 2>&1
+		$ErrorActionPreference = 'Stop'
+		Check 'File lane: daily at 04:15 as SYSTEM' ($xml -match 'T04:15:00' -and $xml -match 'S-1-5-18' -and $xml -match 'ScheduleByDay') $xml
+		Remove-Item -LiteralPath $script:SetupFiles -Recurse -Force -ErrorAction SilentlyContinue
 
 		# Stored server name. LocalDB always reports its real name in @@SERVERNAME, so that one value is
 		# given here; the statements that change it run for real
