@@ -5,14 +5,17 @@
 #   Applies the SQL protocol settings, restarts SQL when something changed, makes sure inbound
 #   TCP <port> is open in Windows Firewall, writes <script name>.result.txt next to itself for
 #   the server to read back, then deletes its task (named like the script) and itself.
+#   Lanes can be as old as POSReady 2009 / XP: everything here (and in the embedded settings) must
+#   run on PowerShell 2.0 with .NET 2.0 - no $PSCommandPath, no IsNullOrWhiteSpace, no -in.
 #
 #   Result file (key=value lines, a blank line, then the details):
 #     Time=yyyy-MM-dd HH:mm:ss  Changed=True|False  Restarted=<services>  Firewall=Added|Present|Failed
 #     Error=<text, empty when nothing went wrong>
 # ---------------------------------------------------------------------------------------------------
 $ErrorActionPreference = 'Continue'
-$TaskName = [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath)
-$ResultPath = [System.IO.Path]::ChangeExtension($PSCommandPath, '.result.txt')
+$ScriptPath = $MyInvocation.MyCommand.Path	# $PSCommandPath is empty before PowerShell 3.0
+$TaskName = [System.IO.Path]::GetFileNameWithoutExtension($ScriptPath)
+$ResultPath = [System.IO.Path]::ChangeExtension($ScriptPath, '.result.txt')
 $details = New-Object System.Collections.Generic.List[string]
 $changedAny = $false
 $restarted = New-Object System.Collections.Generic.List[string]
@@ -41,18 +44,25 @@ catch { $errors.Add('settings: ' + $_.Exception.Message) }
 try
 {
 	$ruleName = "TBS_SQL_TCP_$TcpPort"
-	$null = & netsh.exe advfirewall firewall show rule "name=$ruleName"
-	if ($LASTEXITCODE -eq 0) { $firewall = 'Present' }
+	if ([Environment]::OSVersion.Version.Major -lt 6)
+	{
+		# Before Vista there is no "advfirewall"
+		$present = ((& netsh.exe firewall show portopening | Out-String) -match "(?m)^\s*$TcpPort\s+TCP\s")
+		if (-not $present) { $addOut = & netsh.exe firewall add portopening protocol=TCP "port=$TcpPort" "name=$ruleName" mode=ENABLE scope=ALL profile=ALL }
+	}
 	else
 	{
-		$addOut = & netsh.exe advfirewall firewall add rule "name=$ruleName" dir=in action=allow protocol=TCP "localport=$TcpPort" profile=any
-		if ($LASTEXITCODE -eq 0)
-		{
-			$firewall = 'Added'
-			$changedAny = $true
-		}
-		else { $errors.Add('firewall: ' + (($addOut | Out-String).Trim())) }
+		$null = & netsh.exe advfirewall firewall show rule "name=$ruleName"
+		$present = ($LASTEXITCODE -eq 0)
+		if (-not $present) { $addOut = & netsh.exe advfirewall firewall add rule "name=$ruleName" dir=in action=allow protocol=TCP "localport=$TcpPort" profile=any }
 	}
+	if ($present) { $firewall = 'Present' }
+	elseif ($LASTEXITCODE -eq 0)
+	{
+		$firewall = 'Added'
+		$changedAny = $true
+	}
+	else { $errors.Add('firewall: ' + (($addOut | Out-String).Trim())) }
 	$details.Add("Firewall rule $ruleName (inbound TCP $TcpPort): $firewall")
 }
 catch { $errors.Add('firewall: ' + $_.Exception.Message) }
@@ -74,4 +84,4 @@ catch { }
 try { $null = & schtasks.exe /Delete /TN $TaskName /F } catch { }
 # Remove this one-shot script. PowerShell has read it already, so it can delete its own file directly
 # (the old hidden 'cmd /c ping -n 3 & del' chain is a classic malware idiom antivirus flags).
-try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction Stop } catch { }
+try { Remove-Item -LiteralPath $ScriptPath -Force -ErrorAction Stop } catch { }

@@ -80,9 +80,9 @@ function Select_Tax_Deployment_Edit
 		}
 		try
 		{
-			$task = Get-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
-			$info = Get-ScheduledTaskInfo -TaskName $task.TaskName -ErrorAction Stop
-			$lines += '', "Worker: $($task.State) | Last run: $($info.LastRunTime) | Last result: $($info.LastTaskResult)", "Next run: $($info.NextRunTime) | Account: $($task.Principal.UserId)"
+			$task = Get_Windows_Task -Name 'TBS Tax Deployment Manager'
+			$stateText = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$task.State]
+			$lines += '', "Worker: $stateText | Last run: $($task.LastRunTime) | Last result: $($task.LastTaskResult)", "Next run: $($task.NextRunTime) | Account: $($task.Definition.Principal.UserId)"
 		}
 		catch { $lines += '', "Worker status unavailable: $($_.Exception.Message)" }
 		$details.Lines = [string[]]$lines
@@ -171,7 +171,7 @@ function Select_Tax_Deployment_Edit
 				}
 			}
 			finally { $lock.Dispose() }
-			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
+			$null = (Get_Windows_Task -Name 'TBS Tax Deployment Manager').Run($null)
 			Write_Log 'Tax deployment worker refreshed and requested to run. Check history for results.' 'green'
 			return
 		}
@@ -210,7 +210,7 @@ function Select_Tax_Deployment_Edit
 				Write_Log "Tax deployment $($current.Id) set to run now with a live-value rebaseline." 'green'
 			}
 			finally { $lock.Dispose() }
-			Start-ScheduledTask -TaskName 'TBS Tax Deployment Manager' -ErrorAction Stop
+			$null = (Get_Windows_Task -Name 'TBS Tax Deployment Manager').Run($null)
 			Write_Log 'Tax deployment worker refreshed and requested to run. Check history for results.' 'green'
 			return
 		}

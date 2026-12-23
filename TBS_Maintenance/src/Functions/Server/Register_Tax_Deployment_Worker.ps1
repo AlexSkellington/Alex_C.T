@@ -2,6 +2,7 @@
 # FUNCTION: Register_Tax_Deployment_Worker
 # Install the current worker for saved schedules. Caller holds queue.lock.
 # Use the same account policy for new and retried deployments.
+# Targets is not used any more (every deployment runs as the logged-on user); callers still pass it.
 # ===================================================================================================
 
 function Register_Tax_Deployment_Worker
@@ -39,28 +40,55 @@ function Register_Tax_Deployment_Worker
 	$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 	$powershell = Join-Path $PSHOME 'powershell.exe'
 	if (-not [System.IO.File]::Exists($wscript) -or -not [System.IO.File]::Exists($powershell)) { throw 'The hidden Windows Script Host launcher or PowerShell is unavailable.' }
-	$action = New-ScheduledTaskAction -Execute $wscript -Argument ('//B //Nologo "' + $launcherPath + '" "' + $powershell + '" "' + $workerPath + '"')
-	$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-	$boot = New-ScheduledTaskTrigger -AtStartup
-	$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-	$taskName = 'TBS Tax Deployment Manager'
-	# Legacy UNC access uses the interactive administrator, matching the BAT's /IT behavior.
-	if (@($Targets | Where-Object { $_.PSObject.Properties['IniPath'] -and $_.IniPath }).Count)
-	{
-		$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-		$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-		$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
-		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $logon) -Settings $settings -Principal $principal -Force
-	}
-	else
-	{
-		# Tecnica/TB$upp0rT is a SQL login, not a Windows account: the worker
-		# authenticates to SQL with it and falls back to Windows auth, so the task
-		# hosts as the logged-on interactive user. SYSTEM is not used: store SQL
-		# servers have no login for it and the Windows fallback would need one.
-		$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-		$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-		$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
-		$null = Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $logon) -Settings $settings -Principal $principal -Force
-	}
+	# Tecnica/TB$upp0rT is a SQL login, not a Windows account: the worker authenticates to SQL with
+	# Windows auth and falls back to that login, and legacy UNC access needs the interactive
+	# administrator. So the task hosts as the logged-on user. SYSTEM is not used: store SQL servers
+	# have no login for it and the Windows fallback would need one.
+	$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+	# The task is registered from its XML (schema 1.2: Vista / Server 2008 and newer), not with the
+	# ScheduledTasks cmdlets. A repetition without an end is "no Duration" in the XML on every Windows;
+	# New-ScheduledTaskTrigger needs a duration on Server 2012 and rejects the endless one on 2016+.
+	$xmlText = { param ([string]$Text) [System.Security.SecurityElement]::Escape($Text) }
+	$arguments = '//B //Nologo "' + $launcherPath + '" "' + $powershell + '" "' + $workerPath + '"'
+	$firstRun = (Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+	$taskXml = @"
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>$firstRun</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>$(& $xmlText $user)</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$(& $xmlText $user)</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$(& $xmlText $wscript)</Command>
+      <Arguments>$(& $xmlText $arguments)</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"@
+	$service = New-Object -ComObject 'Schedule.Service'
+	$service.Connect()
+	# 6 = create or update, 3 = run with the logged-on user's token (no password)
+	$null = $service.GetFolder('\').RegisterTask('TBS Tax Deployment Manager', $taskXml, 6, $null, $null, 3)
 }

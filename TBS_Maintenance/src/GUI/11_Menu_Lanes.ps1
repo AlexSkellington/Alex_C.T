@@ -193,6 +193,17 @@ $EnableSQLProtocolsItem.Add_Click({
 [void]$SubLaneMaintenance.DropDownItems.Add($EnableSQLProtocolsItem)
 
 ############################################################################
+# 12b) Match SQL users to the machine name on the selected lanes
+############################################################################
+$LaneMatchSqlUsersItem = New-Object System.Windows.Forms.ToolStripMenuItem("Match SQL Users to Machine Name")
+$LaneMatchSqlUsersItem.ToolTipText = "Renames SQL logins and database users on the selected lanes that still carry an old machine name (after a rename or ghosting). Shows the list and asks first."
+$LaneMatchSqlUsersItem.Add_Click({
+		$script:LastActivity = Get-Date
+		Rename_SQL_Users_To_Machine_Name -Target 'Lanes' -StoreNumber "$StoreNumber"
+	})
+[void]$SubLaneMaintenance.DropDownItems.Add($LaneMatchSqlUsersItem)
+
+############################################################################
 # 14) Check Lane SQL / VNC Services
 ############################################################################
 $LaneServiceStatusItem = New-Object System.Windows.Forms.ToolStripMenuItem("Check Lane SQL / VNC Services")

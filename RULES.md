@@ -98,6 +98,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\MiniGhost\build\Build.ps1
   (never `Invoke-Expression` - it breaks on `$` and quotes); quote `/TR` paths as `\"path\"`;
   `/sc once` needs `/st`; `/ru <user>` needs `/rp` or `/it` or it prompts on the console.
   Native tools never throw: check `$LASTEXITCODE`.
+- **No ScheduledTasks cmdlets** (`New-ScheduledTaskTrigger`, ...): Server 2012 has other parameter
+  rules. Local tasks: `schtasks.exe`, or XML through `Schedule.Service` (`Get_Windows_Task`).
+- **Lanes can be POSReady 2009 / XP**: create lane tasks with `New_Lane_System_Task` only, and
+  keep scripts that run on a lane to PowerShell 2.0 (`$MyInvocation.MyCommand.Path`, no
+  `$PSCommandPath`, `IsNullOrWhiteSpace`, `-in`) and SQL 2005 syntax (`DECLARE @s ...; SET @s = ...`).
 - **Backups rotate after success** - never delete old backups before the new one exists.
 - **SMS drop files** (.sqi / .sql / .sqm in Office or an XF folder): write them with
   `Write_Sms_File` (ANSI, CRLF + final CRLF, no BOM, unlocks read-only, no archive bit).

@@ -5,6 +5,31 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v2.8.4  -  2026-12-23
+#  Works on Server 2012 and with old lanes; SQL users follow the machine name
+# ===================================================================================================
+#
+#  [FIX]  Tax Deployment Manager on Server 2012: "The RepetitionInterval and RepetitionDuration Job
+#         trigger parameters must be specified together". The worker task is registered from its XML
+#         now, which means the same on every Windows; no ScheduledTasks cmdlets are left.
+#  [FIX]  Lane SQL enable and lane time sync: "Unable to establish existence of the account
+#         specified". Lanes older than Windows Vista (POSReady 2009 / XP) need the old task format
+#         for a SYSTEM task; it is used for them and tried when a lane refuses the normal task.
+#  [FIX]  The 4:15 SQL enable did nothing useful on lanes with PowerShell 2.0: it left no result
+#         file, never restarted SQL after changing the settings, and its firewall command does not
+#         exist on XP. It runs on PowerShell 2.0 and opens the port on XP now.
+#  [FIX]  "the 4:15 SQL enable task ran (result 1)" could be a task that had not run yet: older
+#         Windows versions print 1 for it. The last run time decides now. A task that missed its
+#         runs is made again. A lane without PowerShell 2.0 is reported with what to do instead.
+#  [NEW]  Match SQL Users to Machine Name - Server Tools > System Care for this server, Lane Tools >
+#         Maintenance for the lanes, from here. Same as MiniGhost: SQL Windows logins and database
+#         users that still carry an old machine name (POS001\Administrator on POS005) get the name of
+#         their machine, and the stored SQL server name is corrected. Checks first, shows the list
+#         and asks. Domain and built-in accounts and SQL logins are never touched. A lane on the SQL
+#         File protocol is done by a one-time task on the lane itself; a lane that is off is left
+#         as it is and reported.
+
+# ===================================================================================================
 #  v2.8.3  -  2026-12-17
 #  SQL instance discovery: probed, fallback-chained, never stale
 # ===================================================================================================

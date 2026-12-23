@@ -50,10 +50,58 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\Backup_Copy_Test.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Keep the built script (to try a branch before it is released)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tbs-built-script
+          path: |
+            TBS_Maintenance/dist/TBS_Maintenance_Script.ps1
+            TBS_Maintenance/docs/FUNCTIONS.md
+          if-no-files-found: warn
+
       - name: Pump upsert test (real worker against SQL LocalDB)
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\Pump_Upsert_Test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # Scheduling on lanes and the SQL user rename. windows-2022 still has the PowerShell 2.0 engine
+  # that old lanes run; these tests change the runner (accounts, shares, tasks), never a store PC.
+  tbs-lanes:
+    name: TBS lanes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build (sources -> one script)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\build\Build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Lane and server scheduled tasks
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\Lane_Task_Test.ps1 -AllowChanges
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: SQL user rename (pretended machine rename against SQL LocalDB)
+        if: always()
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\SQL_User_Rename_Test.ps1 -AllowChanges
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: SQL user rename on a lane without SQL over the network
+        if: always()
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\TBS_Maintenance\tests\SQL_User_Rename_Test.ps1 -AllowChanges -LaneTask
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   minighost:

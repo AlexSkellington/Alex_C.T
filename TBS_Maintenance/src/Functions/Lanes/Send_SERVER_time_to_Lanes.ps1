@@ -87,6 +87,8 @@ function Send_SERVER_time_to_Lanes
 		-DependentBodies @{
 			Ensure_MailslotSender_Type = (Get-Command Ensure_MailslotSender_Type -CommandType Function).ScriptBlock.ToString()
 			Write_Sms_File             = (Get-Command Write_Sms_File -CommandType Function).ScriptBlock.ToString()
+			Get_Lane_Windows_Info      = (Get-Command Get_Lane_Windows_Info -CommandType Function).ScriptBlock.ToString()
+			New_Lane_System_Task       = (Get-Command New_Lane_System_Task -CommandType Function).ScriptBlock.ToString()
 		} `
 		-NotifyOnComplete
 	if ($bgJob)

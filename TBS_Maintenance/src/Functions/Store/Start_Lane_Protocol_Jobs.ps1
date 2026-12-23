@@ -136,24 +136,27 @@ function Start_Lane_Protocol_Jobs
 			}
 
 			$scheduledDate = & $script:LaneProtocolHelpers.NextSqlEnableRun
-			$fnBody = ${function:Ensure_SQL_Enable_Scheduled_Task_For_File_Lane}
-			if (-not $fnBody)
+			# The function and the ones it calls: the helper process knows only what is written here
+			$fnTexts = @()
+			foreach ($fn in @('Get_Lane_Temp_Folder', 'Get_Lane_Windows_Info', 'New_Lane_System_Task', 'Ensure_SQL_Enable_Scheduled_Task_For_File_Lane'))
+			{
+				$cmd = Get-Command -Name $fn -CommandType Function -ErrorAction SilentlyContinue
+				if ($cmd) { $fnTexts += "function $fn`r`n{" + $cmd.ScriptBlock.ToString() + "`r`n}" }
+			}
+			if ($fnTexts.Count -lt 4)
 			{
 				$script:LaneSqlProtocolEnableTaskState[$laneKey] = [pscustomobject]@{ TaskPresent = $false; LastChecked = Get-Date; ScheduledFor = $null; MachineName = $MachineName; LastResult = 'NoFunction' }
 				return
 			}
 
-			# The helper process gets the function from memory (works for .ps1, .exe and irm|iex
+			# The helper process gets the functions from memory (works for .ps1, .exe and irm|iex
 			# launches alike) and prints its result object as one JSON line, read back by
 			# HarvestSqlEnable through the redirected output file.
 			$launcherScriptPath = Join-Path $script:SetupFiles ("LaneSqlEnableLauncher_{0}.ps1" -f $laneKey)
 			$launcherOutPath = Join-Path $script:SetupFiles ("LaneSqlEnableLauncher_{0}.out.txt" -f $laneKey)
 			$launcherScript = (@(
 					'param([string]$LaneNumber, [string]$MachineName, [string]$TcpPort = ''1433'', [string]$StartTime = ''04:15'')'
-					'function Ensure_SQL_Enable_Scheduled_Task_For_File_Lane'
-					'{'
-					$fnBody.ToString()
-					'}'
+					($fnTexts -join "`r`n")
 					'try { $r = Ensure_SQL_Enable_Scheduled_Task_For_File_Lane -LaneNumber $LaneNumber -MachineName $MachineName -TcpPort $TcpPort -StartTime $StartTime }'
 					'catch { $r = [pscustomobject]@{ Status = ''Failed''; Message = (''could not schedule the SQL protocol enable: '' + $_.Exception.Message); Color = ''red''; LastRun = ''''; LastRunColor = ''gray'' } }'
 					'$r | Select-Object Status, Message, Color, LastRun, LastRunColor | ConvertTo-Json -Compress'
