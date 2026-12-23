@@ -1,0 +1,27 @@
+name: Probe (scratch, not for merge)
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: probe
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\probe.ps1
+      - name: ps2
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference='Continue'
+          Get-WindowsFeature PowerShell-V2,NET-Framework-Core | ft Name,InstallState | out-string
+          powershell -Version 2 -NoProfile -Command '"PS2: " + $PSVersionTable.PSVersion + " clr " + $PSVersionTable.CLRVersion' 
+          exit 0
