@@ -81,6 +81,8 @@ function New-User([string]$Name)
 {
 	$ErrorActionPreference = 'Continue'
 	$said = & net.exe user $Name $password /add 2>&1
+	# While the PC pretends another name the account is made but not added to Users (error 3774): enough here
+	$null = & net.exe user $Name 2>&1
 	if ($LASTEXITCODE -ne 0) { throw "could not create local user ${Name}: $said" }
 }
 # This PC answers as <Name>\... from now on; net.exe reads the variable too
