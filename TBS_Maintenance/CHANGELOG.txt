@@ -29,6 +29,12 @@
 #         File protocol is done by a one-time task on the lane itself; a lane that is off is left
 #         as it is and reported.
 
+
+#  [NEW]  VAT-inclusive stores: optional per-deployment checkbox (remembered per store) that,
+#         after the tax commits, rescales stored prices (ROUND(current / old * new, 2)) and
+#         emits the ADDRPL store-price batch (FINSTORE_BAT + HEADER_BAT) with the manual
+#         script's guards; window follows the deployment (open-ended without follow-up);
+#         test-top and preview supported; retries every tick until done.
 # ===================================================================================================
 #  v2.8.3  -  2026-12-17
 #  SQL instance discovery: probed, fallback-chained, never stale

@@ -546,6 +546,36 @@ function Invoke_Tax_Deployment_Job
 						$plan.Status = if (@($plan.Targets | Where-Object { $_.State -eq 'Conflict' }).Count) { 'Attention' } elseif (@($plan.Targets | Where-Object { $_.State -eq 'Queued' }).Count) { 'QueuedUnverified' } else { 'Completed' }
 					}
 				}
+				# VAT-inclusive stores: once the tax committed, recompute store prices as an ADDRPL
+				# batch. Retries every tick until Done; a price-batch failure never blocks TAX_DET.
+				$pbPhase = Get_Tax_Deployment_Phase -Plan $plan
+				if ($plan.PSObject.Properties['PriceBatch'] -and $plan.PriceBatch -and $plan.PriceBatch.Enabled -and $pbPhase -eq 'Activate')
+				{
+					$pbSource = @($plan.Targets | Where-Object { $_.IsSource -and $_.LoadPath } | Select-Object -First 1)
+					if ($pbSource -and $pbSource.State -in @('Done', 'Activated') -and -not ($pbSource.PSObject.Properties['PriceBatchState'] -and $pbSource.PriceBatchState -eq 'Done'))
+					{
+						$conn = $null
+						try
+						{
+							$pbBuilder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($pbSource.ConnectionString)
+							$pbBuilder.PSBase.ConnectTimeout = 5
+							$conn = New-Object System.Data.SqlClient.SqlConnection($pbBuilder.ConnectionString)
+							$conn.Open()
+							$pbFin = if (Test_Tax_Deployment_Followup -Plan $plan) { ([datetime]$plan.EndUtc).ToLocalTime().Date } else { $null }
+							$null = New_Tax_Store_Price_Batch -Connection $conn -OldRate ([decimal]$plan.PriceBatch.OldRate) -NewRate ([decimal]$plan.PriceBatch.NewRate) -Ini ([datetime]$plan.PriceBatch.Ini) -Fin $pbFin -Description ('StorePrice ' + $plan.PriceBatch.OldRate + '->' + $plan.PriceBatch.NewRate) -Source ($pbSource.Store + '901') -Target ([string]$plan.PriceBatch.Target) -Top ([int]$plan.PriceBatch.Top)
+							$pbSource | Add-Member -NotePropertyName PriceBatchState -NotePropertyValue 'Done' -Force
+							& $log ($plan.Id + ' VAT-inclusive price batch created (ADDRPL).')
+						}
+						catch
+						{
+							$pbSource | Add-Member -NotePropertyName PriceBatchState -NotePropertyValue 'Error' -Force
+							$pbSource.LastError = 'Price batch: ' + $_.Exception.Message
+							& $log ($plan.Id + ' ' + $pbSource.Name + ': ' + $pbSource.LastError)
+						}
+						finally { if ($conn) { try { $conn.Dispose() } catch { } } }
+						Save_Tax_Deployment_State -Path $jobFile.FullName -State $plan
+					}
+				}
 				if ($plan.Status -eq 'Pending' -and $plan.PSObject.Properties['ProbeEnabled'] -and -not $plan.ProbeEnabled -and @(Get_Tax_Probe_Pending_Targets -Plan $plan -Phase $passPhase).Count)
 				{
 					$plan.ProbeExhausted = $true
