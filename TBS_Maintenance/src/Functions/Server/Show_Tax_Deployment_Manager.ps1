@@ -426,11 +426,27 @@ function Show_Tax_Deployment_Manager
 			$terPath = Join-Path $script:OfficePath 'Load\Ter_Load.sql'
 			$legacy = @(Get_Tax_Legacy_Lanes -Text ([System.IO.File]::ReadAllText($terPath, [System.Text.Encoding]::Default)) -StoreNumber $store)
 			$legacyFromTab = $false
-			if (-not $legacy.Count -and $conn -and $conn.State -eq 'Open')
+			if (-not $legacy.Count)
 				{
 					# Every StoreSQL carries TER_TAB with all lanes; fall back to it when
-					# Ter_Load.sql holds no usable mappings.
-					try { $legacy = @(Get_Tax_Legacy_Lanes_FromTab -Connection $conn -StoreNumber $store); $legacyFromTab = $true } catch { $legacy = @() }
+					# Ter_Load.sql holds no usable mappings. The preview connection is
+					# already closed on legacy stores (TAX_DET missing), so open a
+					# short-lived one for the lookup and dispose it again here.
+					$tabConn = $conn
+					$openedHere = $false
+					try
+					{
+						if (-not $tabConn -or $tabConn.State -ne 'Open')
+						{
+							$tabConn = New-Object System.Data.SqlClient.SqlConnection($cs)
+							$tabConn.Open()
+							$openedHere = $true
+						}
+						$legacy = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $store)
+						$legacyFromTab = $true
+					}
+					catch { $legacy = @() }
+					finally { if ($openedHere -and $tabConn) { $tabConn.Dispose() } }
 				}
 			if (-not $legacy.Count)
 				{

@@ -18,6 +18,9 @@
 #  [NEW]  Legacy lane mappings now also come from TER_TAB (Get_Tax_Legacy_Lanes_FromTab) when
 #         Ter_Load.sql holds none; the manager falls back to it automatically and the worker
 #         rechecks those routes against TER_TAB at execution. Shipped in the updated release asset.
+#  [FIX]  The TER_TAB fallback opens its own short-lived connection: on legacy stores the
+#         preview connection is already closed (TAX_DET missing), which made the fallback skip
+#         and report the route unavailable despite TER_TAB holding every lane.
 
 # ===================================================================================================
 #  v2.8.4  -  2026-12-23
