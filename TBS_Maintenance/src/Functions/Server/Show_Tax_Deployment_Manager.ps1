@@ -425,9 +425,16 @@ function Show_Tax_Deployment_Manager
 			foreach ($change in $changes) { $null = Get_Tax_Legacy_Field -Id $change.Id -Field $change.Field }
 			$terPath = Join-Path $script:OfficePath 'Load\Ter_Load.sql'
 			$legacy = @(Get_Tax_Legacy_Lanes -Text ([System.IO.File]::ReadAllText($terPath, [System.Text.Encoding]::Default)) -StoreNumber $store)
+			$legacyFromTab = $false
+			if (-not $legacy.Count -and $conn -and $conn.State -eq 'Open')
+				{
+					# Every StoreSQL carries TER_TAB with all lanes; fall back to it when
+					# Ter_Load.sql holds no usable mappings.
+					try { $legacy = @(Get_Tax_Legacy_Lanes_FromTab -Connection $conn -StoreNumber $store); $legacyFromTab = $true } catch { $legacy = @() }
+				}
 			if (-not $legacy.Count)
 				{
-					[void][System.Windows.Forms.MessageBox]::Show('No valid legacy lane mappings in Ter_Load.sql on this store, so the legacy System.ini route is unavailable here. Use Direct SQL (LANESQL), or fix the store''s Ter_Load.sql and reopen.', 'Legacy route unavailable', 'OK', 'Information')
+					[void][System.Windows.Forms.MessageBox]::Show('No valid legacy lane mappings for this store in Ter_Load.sql or TER_TAB, so the legacy System.ini route is unavailable here. Use Direct SQL (LANESQL), or fix the store''s lane mappings and reopen.', 'Legacy route unavailable', 'OK', 'Information')
 					return
 				}
 			$choices = @{}
@@ -438,7 +445,7 @@ function Show_Tax_Deployment_Manager
 			if (-not $nodes.Count) { return }
 			foreach ($node in $nodes)
 			{
-				$targets += [pscustomobject]@{ Name = "Legacy lane $($node.Lane)"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; IniPath = $node.IniPath; TerPath = $terPath; Lane = $node.Lane; State = 'Pending'; Original = @(); LastError = '' }
+				$targets += [pscustomobject]@{ Name = "Legacy lane $($node.Lane)"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; IniPath = $node.IniPath; TerPath = $terPath; LegacyRouteSource = $(if ($legacyFromTab) { 'Tab' } else { 'TerLoad' }); Lane = $node.Lane; State = 'Pending'; Original = @(); LastError = '' }
 			}
 		}
 		elseif ($lanes.Checked)

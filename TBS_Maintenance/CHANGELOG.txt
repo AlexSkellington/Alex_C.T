@@ -15,6 +15,9 @@
 #  [FIX]  Tax Deployment Manager no longer aborts with a stack trace when Ter_Load.sql holds no
 #         valid legacy lane mappings: the legacy route is reported unavailable, hidden from the
 #         route picker, and the dialog closes cleanly.
+#  [NEW]  Legacy lane mappings now also come from TER_TAB (Get_Tax_Legacy_Lanes_FromTab) when
+#         Ter_Load.sql holds none; the manager falls back to it automatically and the worker
+#         rechecks those routes against TER_TAB at execution. Shipped in the updated release asset.
 
 # ===================================================================================================
 #  v2.8.4  -  2026-12-23

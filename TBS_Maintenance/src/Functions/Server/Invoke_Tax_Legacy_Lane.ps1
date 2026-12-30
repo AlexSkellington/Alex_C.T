@@ -18,9 +18,26 @@ function Invoke_Tax_Legacy_Lane
 	else
 	{
 		# Recheck the TER route at execution, including follow-up. Never guess a machine.
-		$ter = [System.IO.File]::ReadAllText($Target.TerPath, [System.Text.Encoding]::Default)
-		$routes = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
-		if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER mapping changed; refusing deployment.' }
+		if ($Target.PSObject.Properties['LegacyRouteSource'] -and $Target.LegacyRouteSource -eq 'Tab')
+		{
+			$tabCs = $null
+			if ($script:FunctionResults -and $script:FunctionResults.ContainsKey('ConnectionString')) { $tabCs = [string]$script:FunctionResults['ConnectionString'] }
+			if (-not $tabCs) { throw 'Legacy lane TER_TAB recheck unavailable: no store connection in this worker.' }
+			$tabConn = New-Object System.Data.SqlClient.SqlConnection $tabCs
+			try
+			{
+				$tabConn.Open()
+				$routes = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
+			}
+			finally { $tabConn.Dispose() }
+			if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER_TAB mapping changed; refusing deployment.' }
+		}
+		else
+		{
+			$ter = [System.IO.File]::ReadAllText($Target.TerPath, [System.Text.Encoding]::Default)
+			$routes = @(Get_Tax_Legacy_Lanes -Text $ter -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
+			if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER mapping changed; refusing deployment.' }
+		}
 	}
 	$path = $Target.IniPath
 	$encoding = [System.Text.Encoding]::GetEncoding(28591)
