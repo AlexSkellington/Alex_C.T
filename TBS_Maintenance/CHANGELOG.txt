@@ -21,6 +21,10 @@
 #  [FIX]  The TER_TAB fallback opens its own short-lived connection: on legacy stores the
 #         preview connection is already closed (TAX_DET missing), which made the fallback skip
 #         and report the route unavailable despite TER_TAB holding every lane.
+#  [CHG]  The TER_TAB lookup reuses cached results first: the manager builds the mapping from
+#         the lane maps Retrieve_Nodes already holds in FunctionResults (no extra query), and
+#         the worker reuses the store connection saved on the target plus a per-store route
+#         cache, so nothing queries TER_TAB twice for the same store.
 
 # ===================================================================================================
 #  v2.8.4  -  2026-12-23

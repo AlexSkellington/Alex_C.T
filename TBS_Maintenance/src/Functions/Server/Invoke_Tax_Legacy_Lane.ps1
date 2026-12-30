@@ -20,16 +20,28 @@ function Invoke_Tax_Legacy_Lane
 		# Recheck the TER route at execution, including follow-up. Never guess a machine.
 		if ($Target.PSObject.Properties['LegacyRouteSource'] -and $Target.LegacyRouteSource -eq 'Tab')
 		{
+			# Reuse the store connection saved at schedule time (the worker runs standalone,
+			# with no FunctionResults), and cache the TER_TAB lookup per store so several
+			# legacy lanes of one store query TER_TAB only once.
 			$tabCs = $null
-			if ($script:FunctionResults -and $script:FunctionResults.ContainsKey('ConnectionString')) { $tabCs = [string]$script:FunctionResults['ConnectionString'] }
-			if (-not $tabCs) { throw 'Legacy lane TER_TAB recheck unavailable: no store connection in this worker.' }
-			$tabConn = New-Object System.Data.SqlClient.SqlConnection $tabCs
-			try
+			if ($Target.PSObject.Properties['StoreConn']) { $tabCs = [string]$Target.StoreConn }
+			if (-not $tabCs -and $script:FunctionResults -and $script:FunctionResults.ContainsKey('ConnectionString')) { $tabCs = [string]$script:FunctionResults['ConnectionString'] }
+			if (-not $tabCs) { throw 'Legacy lane TER_TAB recheck unavailable: no store connection saved for this deployment.' }
+			if (-not $script:LegacyTabRoutes) { $script:LegacyTabRoutes = @{ } }
+			$routesAll = $null
+			if ($script:LegacyTabRoutes.ContainsKey($Target.Store)) { $routesAll = $script:LegacyTabRoutes[$Target.Store] }
+			else
 			{
-				$tabConn.Open()
-				$routes = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $Target.Store | Where-Object { $_.Lane -eq $Target.Lane })
+				$tabConn = New-Object System.Data.SqlClient.SqlConnection $tabCs
+				try
+				{
+					$tabConn.Open()
+					$routesAll = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $Target.Store)
+				}
+				finally { $tabConn.Dispose() }
+				$script:LegacyTabRoutes[$Target.Store] = $routesAll
 			}
-			finally { $tabConn.Dispose() }
+			$routes = @($routesAll | Where-Object { $_.Lane -eq $Target.Lane })
 			if ($routes.Count -ne 1 -or $routes[0].IniPath -ine $Target.IniPath) { throw 'Legacy lane TER_TAB mapping changed; refusing deployment.' }
 		}
 		else

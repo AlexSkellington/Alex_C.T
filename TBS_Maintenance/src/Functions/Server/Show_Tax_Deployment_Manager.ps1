@@ -429,24 +429,36 @@ function Show_Tax_Deployment_Manager
 			if (-not $legacy.Count)
 				{
 					# Every StoreSQL carries TER_TAB with all lanes; fall back to it when
-					# Ter_Load.sql holds no usable mappings. The preview connection is
-					# already closed on legacy stores (TAX_DET missing), so open a
-					# short-lived one for the lookup and dispose it again here.
-					$tabConn = $conn
-					$openedHere = $false
-					try
+					# Ter_Load.sql holds no usable mappings. Reuse the lane maps Retrieve_Nodes
+					# already cached in FunctionResults first; only query TER_TAB when those
+					# are empty (and then with a short-lived connection, since the preview
+					# connection is already closed on legacy stores).
+					$frMap = $null
+					$frPath = $null
+					if ($script:FunctionResults -and $script:FunctionResults.ContainsKey('LaneNumToMachineName') -and $script:FunctionResults['LaneNumToMachineName']) { $frMap = $script:FunctionResults['LaneNumToMachineName'] }
+					if ($script:FunctionResults -and $script:FunctionResults.ContainsKey('LaneMachinePath') -and $script:FunctionResults['LaneMachinePath']) { $frPath = $script:FunctionResults['LaneMachinePath'] }
+					if ($frMap -and $frPath)
 					{
-						if (-not $tabConn -or $tabConn.State -ne 'Open')
-						{
-							$tabConn = New-Object System.Data.SqlClient.SqlConnection($cs)
-							$tabConn.Open()
-							$openedHere = $true
-						}
-						$legacy = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $store)
-						$legacyFromTab = $true
+						try { $legacy = @(Get_Tax_Legacy_Lanes_FromTab -StoreNumber $store -LaneNumToMachineName $frMap -LaneMachinePath $frPath); $legacyFromTab = $true } catch { $legacy = @() }
 					}
-					catch { $legacy = @() }
-					finally { if ($openedHere -and $tabConn) { $tabConn.Dispose() } }
+					if (-not $legacy.Count)
+					{
+						$tabConn = $conn
+						$openedHere = $false
+						try
+						{
+							if (-not $tabConn -or $tabConn.State -ne 'Open')
+							{
+								$tabConn = New-Object System.Data.SqlClient.SqlConnection($cs)
+								$tabConn.Open()
+								$openedHere = $true
+							}
+							$legacy = @(Get_Tax_Legacy_Lanes_FromTab -Connection $tabConn -StoreNumber $store)
+							$legacyFromTab = $true
+						}
+						catch { $legacy = @() }
+						finally { if ($openedHere -and $tabConn) { $tabConn.Dispose() } }
+					}
 				}
 			if (-not $legacy.Count)
 				{
@@ -461,7 +473,7 @@ function Show_Tax_Deployment_Manager
 			if (-not $nodes.Count) { return }
 			foreach ($node in $nodes)
 			{
-				$targets += [pscustomobject]@{ Name = "Legacy lane $($node.Lane)"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; IniPath = $node.IniPath; TerPath = $terPath; LegacyRouteSource = $(if ($legacyFromTab) { 'Tab' } else { 'TerLoad' }); Lane = $node.Lane; State = 'Pending'; Original = @(); LastError = '' }
+				$targets += [pscustomobject]@{ Name = "Legacy lane $($node.Lane)"; Store = $store; IsSource = $false; ConnectionString = ''; LoadPath = ''; IniPath = $node.IniPath; TerPath = $terPath; LegacyRouteSource = $(if ($legacyFromTab) { 'Tab' } else { 'TerLoad' }); StoreConn = $(if ($legacyFromTab) { $cs } else { '' }); Lane = $node.Lane; State = 'Pending'; Original = @(); LastError = '' }
 			}
 		}
 		elseif ($lanes.Checked)
