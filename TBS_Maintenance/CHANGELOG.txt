@@ -5,6 +5,18 @@
 #######################################################################################################
 
 # ===================================================================================================
+#  v2.8.5  -  2026-12-30
+#  VAT price batch withdrawn; legacy route degrades gracefully
+# ===================================================================================================
+#
+#  [CHG]  The experimental VAT-inclusive store price recomputation is removed from production
+#         until its remote consumption is validated in the field; the code remains available on
+#         the tax feature branch.
+#  [FIX]  Tax Deployment Manager no longer aborts with a stack trace when Ter_Load.sql holds no
+#         valid legacy lane mappings: the legacy route is reported unavailable, hidden from the
+#         route picker, and the dialog closes cleanly.
+
+# ===================================================================================================
 #  v2.8.4  -  2026-12-23
 #  Works on Server 2012 and with old lanes; SQL users follow the machine name
 # ===================================================================================================
@@ -30,11 +42,7 @@
 #         as it is and reported.
 
 
-#  [NEW]  VAT-inclusive stores: optional per-deployment checkbox (remembered per store) that,
-#         after the tax commits, rescales stored prices (ROUND(current / old * new, 2)) and
-#         emits the ADDRPL store-price batch (FINSTORE_BAT + HEADER_BAT) with the manual
-#         script's guards; window follows the deployment (open-ended without follow-up);
-#         test-top and preview supported; retries every tick until done.
+
 # ===================================================================================================
 #  v2.8.3  -  2026-12-17
 #  SQL instance discovery: probed, fallback-chained, never stale
